@@ -52,7 +52,7 @@ const (
 )
 
 // version is overridable at build time via -ldflags "-X main.version=...".
-var version = "0.2.0"
+var version = "0.3.0"
 
 type options struct {
 	host, user, auth, realm, krbConfig, ccache, passwordFile string

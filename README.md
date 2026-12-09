@@ -249,6 +249,45 @@ The CLI preserves error chains. HTTP response errors expose an
 invalid-content-type responses without inspecting error strings or accessing
 potentially sensitive response bodies; existing library error text is preserved.
 
+### Native PSRP, OpenSSH Parity, and Event Log Tailing
+
+`cmd/winrm` also supports native PowerShell Remoting (`-shell psrp`), custom
+PSSessionConfigurations (`-configuration Microsoft.PowerShell` / JEA / Exchange),
+OpenSSH-style configuration (`~/.winrm/config`, `-F`, `-o Key=Value`, `-G`, `-V`),
+escape sequences (`-e ~`), and Unix-socket `ControlMaster` multiplexing (`-M`, `-S`,
+`-O check|exit|stop`, `-N`) with pooled `RunspacePool` reuse:
+
+```sh
+# Run a command over native MS-PSRP (no powershell.exe spawned per command)
+bin/winrm -shell psrp -configuration Microsoft.PowerShell alex.rivera@win-host-47.example.com 'Get-Service WinRM'
+
+# Start a persistent ControlMaster socket and multiplex commands over a pooled RunspacePool
+bin/winrm -M -N -S ~/.winrm/ctrl-%C.sock alex.rivera@win-host-47.example.com &
+bin/winrm -S ~/.winrm/ctrl-%C.sock -shell psrp alex.rivera@win-host-47.example.com 'hostname'
+bin/winrm -S ~/.winrm/ctrl-%C.sock -O exit
+```
+
+A companion CLI (`cmd/winrm-events`) tails Windows Event Logs over WinRM
+(`MS-EVEN6` / WS-Eventing Pull delivery) with crash-safe bookmark persistence:
+
+```sh
+go build -o bin/winrm-events ./cmd/winrm-events
+bin/winrm-events -host win-host-47.example.com -user alex.rivera \
+  -channel Security -xpath '*[System[(EventID=4624 or EventID=4625)]]' \
+  -bookmark-file ~/.winrm/security.bookmark.xml -format json
+```
+
+### Protocol Packages
+
+All protocol packages build on `*winrm.Client` with zero additional external Go
+module dependencies:
+
+- `github.com/otuschhoff/winrm/wsman`: Core MS-WSMV / WS-Management (`Identify`, `Get`, `Put`, `Create`, `Delete`, `Invoke`, streaming `Enumerate`/`Pull`/`Release`).
+- `github.com/otuschhoff/winrm/psrp`: Native MS-PSRP v2.3 (`RunspacePool`, `Pipeline`, CLIXML, 7 PowerShell streams, `HostUI`, `SecureString` key exchange, `GetCommandMetadata`).
+- `github.com/otuschhoff/winrm/eventing`: MS-EVEN6 / WS-Eventing Pull subscriptions (`QueryList`, `<Event>`/`<RenderingInfo>`, `<BookmarkList>`, `AutoRenew`, heartbeats).
+- `github.com/otuschhoff/winrm/cimxml`: DMTF DSP0226/DSP0227/DSP0230 WS-CIM XML codec and `cim:"..."` struct unmarshaling.
+- `github.com/otuschhoff/winrm/cim`: High-level CIM/WMI client (`Get`/`Put`/`Create`/`Delete`/`Invoke`, `iter.Seq2` `Enumerate`/`Query`/`Associators`/`References`, generic `GetInto`/`QueryInto`/`EnumerateInto`, and Windows DSC LCM helpers).
+
 ## Library Usage
 
 **Warning the API might be subject to change.**

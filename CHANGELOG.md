@@ -5,6 +5,42 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-09
+
+### Added
+
+- **MS-WSMV / WS-Management Core (`wsman`):**
+  - `wsman.Client` built over `*winrm.Client.DoSOAP` with `Identify`, `Call`, `Get`, `Put`, `Create`, `Delete`, `Invoke`, and streaming `Enumerate`/`Pull`/`Release` (`Enumerator`) supporting `OptimizeEnumeration`, `SelectorSet` (including nested EPR selectors), `OptionSet` (`MustComply`), `FragmentTransfer`, `SessionId`/`OperationId`/`SequenceId`, and `wsman.IsOperationTimeout`.
+  - Single-pass streaming `ParseEnvelope` with `SOAPFaultError` extraction, `Bookmark` capture, and body fast-path optimization.
+  - Added `Endpoint.Path` (e.g. `/PowerShell` for Exchange Remote PowerShell) and `(*winrm.Client).DoSOAP`.
+- **MS-PSRP Native PowerShell Remoting (`psrp` + `cmd/winrm`):**
+  - Pure-Go `[MS-PSRP]` v2.3 protocol stack with zero new external dependencies: .NET mixed-endian `GUID`, 21-byte `Fragmenter` / bounded `Defragmenter` (16 MiB / 4096 fragments / 64 pending objects), 40-byte `Message` framing, stdlib streaming CLIXML encoder/decoder (`_xHHHH_` escaping, UTF-16 surrogate pairs, `<Ref>` deduplication & cycle safety), and typed `ErrorRecord`/`ProgressRecord`/`InformationRecord`/`CommandMetadata` decoders.
+  - `RunspacePool` and `Pipeline` state machines with all 7 PowerShell stream callbacks, interactive `HostUI` / `HostPromptUI` callbacks, `powershell_terminate` `Signal` cancellation, `PUBLIC_KEY` / `ENCRYPTED_SESSION_KEY` AES-256-CBC `SecureString` encryption (with key zeroing on `Close`), and `GetCommandMetadata`.
+  - CLI integration in `cmd/winrm`: `-shell psrp`, `-configuration` / `-o ConfigurationName=...`, and per-configuration `RunspacePool` pooling in `ControlMaster`.
+- **MS-EVEN6 / WS-Eventing (`eventing` + `cmd/winrm-events`):**
+  - Pull-mode Windows Event Log subscriptions (`Subscribe`, `Pull`, `Renew`, `GetStatus`, idempotent `Unsubscribe`) with `BuildQueryList`, `<Event>` / `<RenderingInfo>` XML decoder, `<BookmarkList>` parsing/resumption, serialized `AutoRenew`, and `OperationTimeout` → `Heartbeat` translation.
+  - Companion `cmd/winrm-events` CLI for tailing Windows Event Logs (`text`, `json`, `xml`) with atomic crash-safe `-bookmark-file` persistence.
+- **DMTF DSP0226 / WS-CIM Binding (`cimxml`) & CIM/WMI Client (`cim`):**
+  - `cimxml` package: WMI/WS-CIM `ResourceURI` & `NormalizeNamespace`, `EndpointReference` codec, `AssociationFilter` & `SelectorFilter`, strict `CIM_DateTime` & `CIM_Interval` parsers, streaming `DecodeInstance`/`DecodeItem`/`EncodeInstance`, `EncodeMethodInput`/`DecodeMethodOutput`, and reflection-cached `(*Instance).Unmarshal` (`cim:"..."` struct tags).
+  - `cim` package: CRUD (`Get`, `Put`, `PutFragment`, `Create`, `Delete`), static/instance `Invoke` + `MethodResult`, Go `iter.Seq2` streaming `Enumerate`/`Query` (WQL)/`QueryCQL`/`Associators`/`References` with automatic `Release` on early break, generic `GetInto[T]`/`QueryInto[T]`/`EnumerateInto[T]`, and Windows DSC LCM helpers (`DSCGetConfigurationStatus`, `DSCTestConfiguration`, `DSCSendConfigurationApply`).
+- **OpenSSH CLI Parity (`cmd/winrm`):**
+  - `~/.winrm/config` (`-F`), `-o Key=Value`, `-G` effective config dump, `-V` version, `-4`/`-6`, `-b` bind address, `-proxy`, `-n`, `-q`, `-v`/`-vv`, `-E` log file, `-e` escape sequences (`~.`, `~?`, `~~`), `-env`/`-workdir`, and Unix-socket `ControlMaster` multiplexing (`-M`, `-S`, `-O check|exit|stop`, `-N`, `ControlPersist`).
+- **Shared CLI Auth Package (`internal/cliauth`) & Fuzz Suite:**
+  - Extracted shared CLI TLS/password/Kerberos helpers to `internal/cliauth`.
+  - Added 10 fuzz targets across `wsman`, `psrp`, `eventing`, and `cimxml`.
+
+### Changed
+
+- Deduplicated inherited `xmlns` declarations in `soap/dom.go`, cached struct reflection plans with lazy case-insensitive lookup in `cimxml/unmarshal.go`, and optimized `wsman` envelope/enumeration parsing (`BenchmarkQueryInto100Services`: `-23.8%` latency, `-34.5%` B/op, `-39.1%` allocs/op).
+- Split `psrp/clixml.go` into encoder (`clixml.go`) and decoder (`clixml_decode.go`), renamed phase-numbered test files to component names, and removed dead `winrmError`.
+
+### Fixed
+
+- Serialized concurrent multiplexed `-shell psrp` pipelines on shared `ControlMaster` `RunspacePool` instances and evicted non-`Opened` pools.
+- Guarded `eventing` `AutoRenew` against duplicate concurrent `Renew` requests and validated `RawQueryListXML` well-formedness.
+- Enforced XML Schema Instance namespace on `xsi:nil` in `cimxml` and rejected invalid DMTF calendar dates (e.g. Feb 29 non-leap, Feb 30, Apr 31, sec 60).
+- Zeroed PSRP session key bytes on `(*RunspacePool).Close`.
+
 ## [0.2.0] - 2026-12-09
 
 ### Added
@@ -55,6 +91,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Initial publication of `github.com/otuschhoff/winrm` with pure-Go Kerberos/SPNEGO transport and diagnostics.
 
+[0.3.0]: https://github.com/otuschhoff/winrm/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/otuschhoff/winrm/compare/v0.1.2...v0.2.0
 [0.1.2]: https://github.com/otuschhoff/winrm/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/otuschhoff/winrm/compare/v0.1.0...v0.1.1
