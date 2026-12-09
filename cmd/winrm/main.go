@@ -34,9 +34,9 @@ func parseOptions(args []string, stderr io.Writer) (options, error) {
 	var parseOutput bytes.Buffer
 	flags.SetOutput(&parseOutput)
 	flags.Usage = func() {
-		fmt.Fprintln(flags.Output(), "Usage: winrm [options] [user@]host [command [argument ...]]")
-		fmt.Fprintln(flags.Output(), "       winrm [options] -host host [-command command]")
-		fmt.Fprintln(flags.Output(), "\nOptions must precede the destination. WinRM does not provide a PTY or port forwarding.")
+		_, _ = fmt.Fprintln(flags.Output(), "Usage: winrm [options] [user@]host [command [argument ...]]")
+		_, _ = fmt.Fprintln(flags.Output(), "       winrm [options] -host host [-command command]")
+		_, _ = fmt.Fprintln(flags.Output(), "\nOptions must precede the destination. WinRM does not provide a PTY or port forwarding.")
 		flags.PrintDefaults()
 	}
 	flags.StringVar(&o.host, "host", "", "destination hostname (legacy alternative to [user@]host)")
@@ -213,10 +213,10 @@ func newClient(o options, prompt func() (string, error)) (*winrm.Client, error) 
 	}
 	var ca []byte
 	if o.caFile != "" {
-		var err error
-		ca, err = os.ReadFile(o.caFile)
-		if err != nil {
-			return nil, fmt.Errorf("read CA certificate: %w", err)
+		var readErr error
+		ca, readErr = os.ReadFile(o.caFile)
+		if readErr != nil {
+			return nil, fmt.Errorf("read CA certificate: %w", readErr)
 		}
 	}
 	endpoint := winrm.NewEndpoint(o.host, o.port, o.https, false, ca, nil, nil, o.timeout)
@@ -235,9 +235,9 @@ func newClient(o options, prompt func() (string, error)) (*winrm.Client, error) 
 			}
 			o.realm = realm
 		}
-		cfg, err := config.Load(o.krbConfig)
-		if err != nil {
-			return nil, withOperation("load Kerberos configuration", "Could not load the Kerberos configuration. Check the -krb-config path, file permissions, and syntax.", err)
+		cfg, cfgErr := config.Load(o.krbConfig)
+		if cfgErr != nil {
+			return nil, withOperation("load Kerberos configuration", "Could not load the Kerberos configuration. Check the -krb-config path, file permissions, and syntax.", cfgErr)
 		}
 		if o.realm == "" {
 			o.realm = cfg.LibDefaults.DefaultRealm
@@ -332,6 +332,10 @@ func runSession(ctx context.Context, args []string, stdin io.ReadCloser, stdout,
 }
 
 func main() {
+	os.Exit(runMain())
+}
+
+func runMain() int {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	interrupts := &interruptHandler{handle: cancel}
@@ -353,7 +357,7 @@ func main() {
 	code, err := runSession(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr, net.DefaultResolver.LookupAddr, interrupts)
 	close(done)
 	<-stopped
-	os.Exit(reportResult(ctx, code, err, os.Stderr))
+	return reportResult(ctx, code, err, os.Stderr)
 }
 
 func reportResult(ctx context.Context, code int, err error, stderr io.Writer) int {
@@ -365,7 +369,7 @@ func reportResult(ctx context.Context, code int, err error, stderr io.Writer) in
 		}
 	}
 	if err != nil {
-		fmt.Fprintln(stderr, "winrm:", formatCLIError(err))
+		_, _ = fmt.Fprintln(stderr, "winrm:", formatCLIError(err))
 		if code == 0 {
 			code = 1
 		}

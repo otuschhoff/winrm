@@ -35,7 +35,7 @@ func forwardInterrupt(ctx context.Context, interrupt func(context.Context) error
 		defer cancel()
 		err := interrupt(interruptContext)
 		if err != nil {
-			fmt.Fprintln(stderr, "winrm:", formatCLIError(withOperation(
+			_, _ = fmt.Fprintln(stderr, "winrm:", formatCLIError(withOperation(
 				"forward Ctrl+C", "Could not interrupt the remote process. The session remains open; check Details or disconnect with exit.", err)))
 		}
 	}

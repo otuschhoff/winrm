@@ -215,8 +215,8 @@ func parseSlurpOutputErrResponse(response string, stdout, stderr io.Writer, expe
 	if err != nil {
 		return false, 0, err
 	}
-	if err := validateOutputEnvelope(doc, expectedCommandID); err != nil {
-		return false, 0, err
+	if validateErr := validateOutputEnvelope(doc, expectedCommandID); validateErr != nil {
+		return false, 0, validateErr
 	}
 
 	stdouts, err := executeXPath(doc, stdoutXPath)
@@ -224,8 +224,8 @@ func parseSlurpOutputErrResponse(response string, stdout, stderr io.Writer, expe
 		return false, 0, err
 	}
 	for _, node := range stdouts {
-		if err := writeOutputStream(stdout, "stdout", node.ResValue()); err != nil {
-			return false, 0, err
+		if writeErr := writeOutputStream(stdout, "stdout", node.ResValue()); writeErr != nil {
+			return false, 0, writeErr
 		}
 	}
 	stderrs, err := executeXPath(doc, stderrXPath)
@@ -233,8 +233,8 @@ func parseSlurpOutputErrResponse(response string, stdout, stderr io.Writer, expe
 		return false, 0, err
 	}
 	for _, node := range stderrs {
-		if err := writeOutputStream(stderr, "stderr", node.ResValue()); err != nil {
-			return false, 0, err
+		if writeErr := writeOutputStream(stderr, "stderr", node.ResValue()); writeErr != nil {
+			return false, 0, writeErr
 		}
 	}
 
@@ -247,8 +247,8 @@ func ParseSlurpOutputResponse(response string, stream io.Writer, streamType stri
 	if err != nil {
 		return false, 0, err
 	}
-	if err := validateOutputEnvelope(doc, ""); err != nil {
-		return false, 0, err
+	if validateErr := validateOutputEnvelope(doc, ""); validateErr != nil {
+		return false, 0, validateErr
 	}
 
 	var streamXPath goxpath.XPathExec

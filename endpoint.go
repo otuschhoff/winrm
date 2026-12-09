@@ -50,13 +50,13 @@ func (ep *Endpoint) url() string {
 }
 
 // NewEndpoint returns new pointer to struct Endpoint, with a default 60s response header timeout
-func NewEndpoint(host string, port int, https bool, insecure bool, Cacert, cert, key []byte, timeout time.Duration) *Endpoint {
+func NewEndpoint(host string, port int, https bool, insecure bool, caCert, cert, key []byte, timeout time.Duration) *Endpoint {
 	endpoint := &Endpoint{
 		Host:     host,
 		Port:     port,
 		HTTPS:    https,
 		Insecure: insecure,
-		CACert:   Cacert,
+		CACert:   caCert,
 		Key:      key,
 		Cert:     cert,
 	}

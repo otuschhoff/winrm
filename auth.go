@@ -32,7 +32,7 @@ func (c *ClientAuthRequest) Transport(endpoint *Endpoint) error {
 		KeepAlive: 30 * time.Second,
 	}
 
-	//nolint:gosec
+	//nolint:gosec // InsecureSkipVerify is explicitly controlled by caller endpoint configuration.
 	transport := &http.Transport{
 		Proxy: http.ProxyFromEnvironment,
 		TLSClientConfig: &tls.Config{
@@ -83,6 +83,9 @@ func (c ClientAuthRequest) PostContext(ctx context.Context, client *Client, requ
 	resp, err := httpClient.Do(req)
 	debugHTTPRoundTrip(req, resp, err)
 	if err != nil {
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
 		if os.IsTimeout(err) {
 			return "", fmt.Errorf("HTTP request timeout: %w", err)
 		}

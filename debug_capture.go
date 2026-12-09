@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -313,7 +314,9 @@ func parseCaptureGSSDetails(payload []byte, contentType string) *winrmCaptureGSS
 		if end := bytes.Index(lengthText, []byte("\r\n")); end >= 0 {
 			lengthText = lengthText[:end]
 		}
-		fmt.Sscanf(string(lengthText), "%d", &details.OriginalContentLength)
+		if parsedLength, err := strconv.Atoi(strings.TrimSpace(string(lengthText))); err == nil && parsedLength >= 0 {
+			details.OriginalContentLength = parsedLength
+		}
 	}
 	return details
 }
@@ -388,6 +391,7 @@ func writeCaptureFile(filePath string, encoded []byte) {
 			return
 		}
 	}
+	//nolint:gosec // Capture file path is explicitly configured by the operator via OPSCTL_DEBUG_WINRM_CAPTURE_FILE.
 	file, err := os.OpenFile(filePath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "[DEBUG][WINRM-CAPTURE] capture-file-error=%q\n", err)

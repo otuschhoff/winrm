@@ -37,6 +37,8 @@ func TestFormatCLIError(t *testing.T) {
 		{"structured chain", negotiate(krberror.Errorf(failedPassword, krberror.KDCError, "AS exchange failed")), rejectedCredentials},
 		{"legacy chain", negotiate(fmt.Errorf("could not acquire client credential: could not get valid TGT for client's realm: %v", krberror.Errorf(failedPassword, krberror.KDCError, "AS Exchange Error"))), rejectedCredentials},
 		{"wrapper details", fmt.Errorf("connect to windows.example.com: %w", negotiate(failedPassword)), rejectedCredentials},
+		{"wrapped kerberos error", fmt.Errorf("open remote shell: %w", &winrm.KerberosError{Stage: "soap", StatusCode: 500, Err: &winrm.SOAPFaultError{WSManCode: "5"}}), accessDenied},
+		{"wrapped operation error", fmt.Errorf("session failed: %w", withOperation("connect to windows.example.com", "", negotiate(failedPassword))), "connect to windows.example.com: " + rejectedCredentials},
 		{"connect context", withOperation("connect to windows.example.com", "", negotiate(failedPassword)), "connect to windows.example.com: " + rejectedCredentials},
 		{"unknown account", negotiate(messages.KRBError{ErrorCode: errorcode.KDC_ERR_C_PRINCIPAL_UNKNOWN}), "authentication failed: Kerberos could not find the account. Check username and realm (KDC_ERR_C_PRINCIPAL_UNKNOWN)."},
 		{"expired password", negotiate(messages.KRBError{ErrorCode: errorcode.KDC_ERR_KEY_EXPIRED}), "authentication failed: your Kerberos password has expired. Change it before reconnecting (KDC_ERR_KEY_EXPIRED)."},

@@ -60,7 +60,10 @@ func (framer *kerberosMessageFramer) seal(message []byte, protector kerberosMess
 	fmt.Fprintf(&body, "\tOriginalContent: type=%s;Length=%d\r\n", kerberosSOAPContentType, len(message))
 	fmt.Fprintf(&body, "%s\r\n", marker)
 	body.WriteString("\tContent-Type: application/octet-stream\r\n")
-	if err := binary.Write(&body, binary.LittleEndian, uint32(len(header))); err != nil {
+	if len(header) > kerberosMaxWrapOverhead {
+		return "", nil, fmt.Errorf("wrapped Kerberos header length %d exceeds limit %d", len(header), kerberosMaxWrapOverhead)
+	}
+	if err := binary.Write(&body, binary.LittleEndian, uint32(len(header))); err != nil { //nolint:gosec // length is bounded by kerberosMaxWrapOverhead above.
 		return "", nil, err
 	}
 	body.Write(header)
@@ -168,6 +171,9 @@ func parseKerberosMetadata(metadata, marker []byte, maxPlaintextSize int) (int, 
 	originalMediaType, parameters, err := mime.ParseMediaType(originalContent[len(typePrefix):lengthSeparator])
 	if err != nil || !strings.EqualFold(originalMediaType, "application/soap+xml") || !strings.EqualFold(parameters["charset"], "UTF-8") || len(parameters) != 1 {
 		return 0, errors.New("invalid Kerberos OriginalContent media type")
+	}
+	if maxPlaintextSize <= 0 {
+		return 0, errors.New("invalid Kerberos plaintext size limit")
 	}
 	length, err := strconv.ParseUint(originalContent[lengthSeparator+len(";Length="):], 10, 63)
 	if err != nil || length > uint64(maxPlaintextSize) {

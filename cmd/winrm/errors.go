@@ -65,9 +65,13 @@ func errorParts(err error) []error {
 		}
 		return parts
 	}
-	if operation, ok := err.(*operationError); ok {
-		var parts []error
-		for _, cause := range errorParts(operation.err) {
+	if operation, ok := errors.AsType[*operationError](err); ok {
+		causes := errorParts(operation.err)
+		if len(causes) == 1 {
+			return []error{err}
+		}
+		parts := make([]error, 0, len(causes))
+		for _, cause := range causes {
 			parts = append(parts, withOperation(operation.operation, operation.hint, cause))
 		}
 		return parts
@@ -76,7 +80,7 @@ func errorParts(err error) []error {
 }
 
 func summarizeCLIError(err error) string {
-	if operation, ok := err.(*operationError); ok {
+	if operation, ok := errors.AsType[*operationError](err); ok {
 		if operation.operation == "parse options" {
 			return "Invalid command-line options. " + operation.err.Error() + " Run winrm -help for usage."
 		}
@@ -95,7 +99,7 @@ func summarizeCLIError(err error) string {
 }
 
 func knownErrorSummary(err error) string {
-	if operation, ok := err.(*operationError); ok {
+	if operation, ok := errors.AsType[*operationError](err); ok {
 		return summarizeCLIError(operation)
 	}
 	if joined, ok := err.(interface{ Unwrap() []error }); ok {
@@ -108,7 +112,7 @@ func knownErrorSummary(err error) string {
 	if summary := systemErrorSummary(err); summary != "" {
 		return summary
 	}
-	if kerberos, ok := err.(*winrm.KerberosError); ok {
+	if kerberos, ok := errors.AsType[*winrm.KerberosError](err); ok {
 		var fault *winrm.SOAPFaultError
 		if kerberos.Stage == "soap" && errors.As(kerberos.Err, &fault) && isAccessDenied(fault) {
 			return "authorization failed: authentication succeeded, but Windows denied WinRM access (ERROR_ACCESS_DENIED, code 5). Ask an administrator to check WinRM permissions."

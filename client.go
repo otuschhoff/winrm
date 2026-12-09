@@ -151,11 +151,6 @@ func (c *Client) newOwnedShell(id string) (*Shell, error) {
 	return shell, nil
 }
 
-// sendRequest exec the custom http func from the client
-func (c *Client) sendRequest(request *soap.SoapMessage) (string, error) {
-	return c.sendRequestContext(context.Background(), request)
-}
-
 type contextTransporter interface {
 	PostContext(context.Context, *Client, *soap.SoapMessage) (string, error)
 }
@@ -479,11 +474,9 @@ func (c *Client) RunWithContextWithInput(ctx context.Context, command string, st
 	if closer, ok := stdin.(io.Closer); ok && !inputFinished {
 		_ = closer.Close()
 		inputErr = <-inputDone
-		inputFinished = true
 	} else {
 		select {
 		case inputErr = <-inputDone:
-			inputFinished = true
 		default:
 		}
 	}

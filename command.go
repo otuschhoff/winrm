@@ -50,10 +50,6 @@ type Command struct {
 	signalErr  error
 }
 
-func newCommand(ctx context.Context, shell *Shell, ids string) (*Command, error) {
-	return newCommandWithOutput(ctx, shell, ids, true)
-}
-
 func newCommandWithOutput(ctx context.Context, shell *Shell, ids string, startOutput bool) (*Command, error) {
 	commandContext, cancel := context.WithCancel(ctx)
 	command := &Command{
@@ -191,11 +187,11 @@ func (c *Command) InterruptWithContext(ctx context.Context) error {
 	case <-c.signalGate:
 	}
 	defer func() { c.signalGate <- struct{}{} }()
-	if err := operationContext.Err(); err != nil {
-		return err
+	if ctxErr := operationContext.Err(); ctxErr != nil {
+		return ctxErr
 	}
-	if err := c.ctx.Err(); err != nil {
-		return err
+	if ctxErr := c.ctx.Err(); ctxErr != nil {
+		return ctxErr
 	}
 	request := NewCtrlCRequest(c.client.url, c.shell.id, c.id, &c.client.Parameters)
 	defer request.Free()

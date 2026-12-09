@@ -54,8 +54,8 @@ func promptPassword(ctx context.Context, stdin io.ReadCloser, stderr io.Writer) 
 	if err != nil {
 		return "", err
 	}
-	if _, err := fmt.Fprint(stderr, "Password: "); err != nil {
-		return "", err
+	if _, writeErr := fmt.Fprint(stderr, "Password: "); writeErr != nil {
+		return "", writeErr
 	}
 	type result struct {
 		password []byte
@@ -63,8 +63,8 @@ func promptPassword(ctx context.Context, stdin io.ReadCloser, stderr io.Writer) 
 	}
 	done := make(chan result, 1)
 	go func() {
-		password, err := term.ReadPassword(fd)
-		done <- result{password, err}
+		password, readErr := term.ReadPassword(fd)
+		done <- result{password, readErr}
 	}()
 	var password []byte
 	select {

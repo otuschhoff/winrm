@@ -153,20 +153,20 @@ func newKerberosCredentialClient(owner *ClientKerberos) (*client.Client, error) 
 		return kerberosClient, nil
 	}
 	if owner.KrbCCache != "" {
-		encoded, err := os.ReadFile(owner.KrbCCache)
-		if err != nil {
-			return nil, fmt.Errorf("read ccache file %q: %w", owner.KrbCCache, err)
+		encoded, readErr := os.ReadFile(owner.KrbCCache)
+		if readErr != nil {
+			return nil, fmt.Errorf("read ccache file %q: %w", owner.KrbCCache, readErr)
 		}
 		cache := new(credentials.CCache)
-		if err := cache.Unmarshal(encoded); err != nil {
-			return nil, fmt.Errorf("parse ccache file %q: %w", owner.KrbCCache, err)
+		if unmarshalErr := cache.Unmarshal(encoded); unmarshalErr != nil {
+			return nil, fmt.Errorf("parse ccache file %q: %w", owner.KrbCCache, unmarshalErr)
 		}
-		if err := validateAESOnlyCCache(cache); err != nil {
-			return nil, fmt.Errorf("validate ccache file %q: %w", owner.KrbCCache, err)
+		if validateErr := validateAESOnlyCCache(cache); validateErr != nil {
+			return nil, fmt.Errorf("validate ccache file %q: %w", owner.KrbCCache, validateErr)
 		}
-		kerberosClient, err := client.NewFromCCache(cache, cfg, client.DisablePAFXFAST(true))
-		if err != nil {
-			return nil, fmt.Errorf("create Kerberos client from ccache: %w", err)
+		kerberosClient, clientErr := client.NewFromCCache(cache, cfg, client.DisablePAFXFAST(true))
+		if clientErr != nil {
+			return nil, fmt.Errorf("create Kerberos client from ccache: %w", clientErr)
 		}
 		return kerberosClient, nil
 	}
@@ -306,6 +306,9 @@ func (session *kerberosSession) postEncryptedLocked(ctx context.Context, message
 	response, err := session.httpClient.Do(request)
 	debugHTTPRoundTrip(request, response, err)
 	if err != nil {
+		if response != nil && response.Body != nil {
+			_ = response.Body.Close()
+		}
 		session.invalidateLocked()
 		return "", &KerberosError{Stage: "http", Err: err}
 	}
@@ -386,7 +389,7 @@ func (session *kerberosSession) establishLocked(ctx context.Context) error {
 				emitWinRMCaptureRecord(exchangeID, "response", "bootstrap", "final_packet", nil, request, response.StatusCode, response.Header.Get("Content-Type"), response.Header)
 			}
 			if response != nil && response.Body != nil {
-				response.Body.Close()
+				err = errors.Join(err, response.Body.Close())
 			}
 			session.state = kerberosSessionInvalid
 			return &KerberosError{Stage: "negotiate", Err: err}
@@ -448,6 +451,9 @@ func (session *kerberosSession) postPlaintextLocked(ctx context.Context, message
 	response, err := session.httpClient.Do(request)
 	debugHTTPRoundTrip(request, response, err)
 	if err != nil {
+		if response != nil && response.Body != nil {
+			_ = response.Body.Close()
+		}
 		session.invalidateLocked()
 		return "", &KerberosError{Stage: "http", Err: err}
 	}
@@ -615,11 +621,6 @@ func (reader *kerberosBoundedReadCloser) Read(buffer []byte) (int, error) {
 }
 
 func (reader *kerberosBoundedReadCloser) Close() error { return reader.closer.Close() }
-
-func discardBoundedBody(body io.ReadCloser, limit int) error {
-	_, err := readBoundedBody(body, limit)
-	return err
-}
 
 func readBoundedBody(body io.ReadCloser, limit int) (result []byte, err error) {
 	if body == nil {

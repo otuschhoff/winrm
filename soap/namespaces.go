@@ -38,8 +38,6 @@ const (
 )
 
 // DOM Namespaces
-//
-//nolint:stylecheck
 var (
 	DOM_NS_SOAP_ENV    = dom.Namespace{Prefix: NSP_SOAP_ENV, Uri: NS_SOAP_ENV}
 	DOM_NS_ADDRESSING  = dom.Namespace{Prefix: NSP_ADDRESSING, Uri: NS_ADDRESSING}

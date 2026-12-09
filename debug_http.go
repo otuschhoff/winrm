@@ -3,6 +3,7 @@ package winrm
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -178,8 +179,12 @@ func readRequestBodyForDebug(req *http.Request) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer body.Close()
-	return io.ReadAll(body)
+	data, readErr := io.ReadAll(body)
+	closeErr := body.Close()
+	if readErr != nil {
+		return data, errors.Join(readErr, closeErr)
+	}
+	return data, closeErr
 }
 
 func dumpHeaders(id uint64, headers http.Header, unsafe bool) {
