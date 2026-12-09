@@ -30,6 +30,10 @@ type controlMsg struct {
 	Shell         string            `json:"shell,omitempty"`
 	Configuration string            `json:"configuration,omitempty"`
 	Command       string            `json:"command,omitempty"`
+	ListCommands  bool              `json:"list_commands,omitempty"`
+	CmdletMode    bool              `json:"cmdlet_mode,omitempty"`
+	RawOutput     bool              `json:"raw_output,omitempty"`
+	Params        map[string]string `json:"params,omitempty"`
 	Env           map[string]string `json:"env,omitempty"`
 	WorkDir       string            `json:"workdir,omitempty"`
 	IdleTimeout   string            `json:"idle_timeout,omitempty"`
@@ -179,13 +183,13 @@ func (s *controlMasterServer) stop() {
 		closeCancel()
 		s.cancel()
 		_ = s.listener.Close()
-		_ = os.Remove(s.socketPath)
+		_ = os.Remove(s.socketPath) //nolint:gosec // Socket path is explicitly configured by the local user via ControlPath.
 	})
 }
 
 func (s *controlMasterServer) wait() {
 	s.wg.Wait()
-	_ = os.Remove(s.socketPath)
+	_ = os.Remove(s.socketPath) //nolint:gosec // Socket path is explicitly configured by the local user via ControlPath.
 }
 
 func (s *controlMasterServer) armIdleTimer() {
@@ -346,9 +350,14 @@ func (s *controlMasterServer) handlePSRPExec(msg controlMsg, dec *json.Decoder, 
 	// multiplexed clients do not race on the pool's WS-Man Receive / Defragmenter.
 	entry.mu.Lock()
 	code, runErr := runPSRPSession(execCtx, entry.pool, options{
+		host:          s.host,
 		shell:         shellPSRP,
 		configuration: msg.Configuration,
 		command:       msg.Command,
+		listCommands:  msg.ListCommands,
+		cmdletMode:    msg.CmdletMode,
+		rawOutput:     msg.RawOutput,
+		psrpParams:    msg.Params,
 		escapeChar:    "none",
 	}, stdinR, stdoutW, stderrW, nil)
 	entry.mu.Unlock()
@@ -492,6 +501,10 @@ func runViaControlSocket(
 		Shell:         o.shell,
 		Configuration: o.configuration,
 		Command:       cmdStr,
+		ListCommands:  o.listCommands,
+		CmdletMode:    o.cmdletMode,
+		RawOutput:     o.rawOutput,
+		Params:        o.psrpParams,
 		Env:           o.env,
 		WorkDir:       o.workDir,
 		IdleTimeout:   shellIdleTimeout(o),

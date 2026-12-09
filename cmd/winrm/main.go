@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"os/user"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -58,16 +59,18 @@ type options struct {
 	host, user, auth, realm, krbConfig, ccache, passwordFile string
 	caFile, certFile, keyFile, keytab                        string
 	shell, command, identityHost, workDir, configFile        string
-	configuration                                            string
+	configuration, path                                      string
 	addressFamily, bindAddress, proxyURL, logFile            string
 	escapeChar, controlMaster, controlPath, controlPersist   string
 	controlCommand                                           string
 	env                                                      map[string]string
+	psrpParams                                               map[string]string
 	port                                                     int
 	verbosity                                                int
 	serverAliveCountMax                                      int
 	https, useSSPI, batchMode, quiet, redirectNull           bool
 	showVersion, showConfig, noCommand                       bool
+	listCommands, cmdletMode, rawOutput                      bool
 	timeout, connectTimeout, serverAliveInterval             time.Duration
 }
 
@@ -88,11 +91,21 @@ type flagBindings struct {
 	controlMast  bool
 	optionSpecs  stringListFlag
 	envSpecs     stringListFlag
+	paramSpecs   stringListFlag
 	parseOutput  bytes.Buffer
 	explicitKeys map[string]bool
 }
 
-func newOptionFlagSet(o *options, b *flagBindings) *flag.FlagSet {
+func defaultShellForProgram(progName string) string {
+	normalized := strings.ReplaceAll(progName, `\`, "/")
+	base := strings.ToLower(strings.TrimSuffix(filepath.Base(normalized), ".exe"))
+	if base == "pssh" || base == shellPSRP {
+		return shellPSRP
+	}
+	return shellPowerShell
+}
+
+func newOptionFlagSet(o *options, b *flagBindings, defaultShell string) *flag.FlagSet {
 	flags := flag.NewFlagSet("winrm", flag.ContinueOnError)
 	flags.SetOutput(&b.parseOutput)
 	flags.Usage = func() {
@@ -101,13 +114,13 @@ func newOptionFlagSet(o *options, b *flagBindings) *flag.FlagSet {
 		_, _ = fmt.Fprintln(flags.Output(), "\nOptions must precede the destination. WinRM does not provide a PTY or port forwarding.")
 		flags.PrintDefaults()
 	}
-	registerCoreFlags(flags, o, b)
+	registerCoreFlags(flags, o, b, defaultShell)
 	registerAuthAndNetFlags(flags, o, b)
 	registerSessionAndControlFlags(flags, o, b)
 	return flags
 }
 
-func registerCoreFlags(flags *flag.FlagSet, o *options, b *flagBindings) {
+func registerCoreFlags(flags *flag.FlagSet, o *options, b *flagBindings, defaultShell string) {
 	flags.StringVar(&o.host, "host", "", "destination hostname (legacy alternative to [user@]host)")
 	flags.StringVar(&o.user, "l", "", "login username (defaults to destination user or local username)")
 	flags.StringVar(&o.user, "user", "", "alias for -l; accepts user@REALM")
@@ -115,8 +128,13 @@ func registerCoreFlags(flags *flag.FlagSet, o *options, b *flagBindings) {
 	flags.IntVar(&o.port, "port", 0, "alias for -p")
 	flags.BoolVar(&b.disableTTY, "T", false, "disable pseudo-terminal allocation (WinRM always runs without a PTY)")
 	flags.BoolVar(&b.requestTTY, "t", false, "request a pseudo-terminal (unsupported by WinRM)")
-	flags.StringVar(&o.shell, "shell", shellPowerShell, "shell mode: powershell, ps (alias), psrp, or cmd")
+	flags.StringVar(&o.shell, "shell", defaultShell, "shell mode: powershell, ps (alias), psrp, or cmd")
 	flags.StringVar(&o.configuration, "configuration", "", "PSRP session configuration name (e.g. Microsoft.PowerShell, Microsoft.Exchange, or JEA endpoint)")
+	flags.StringVar(&o.path, "path", "", "WinRM HTTP endpoint path (default /wsman, e.g. /PowerShell for Exchange)")
+	flags.BoolVar(&o.listCommands, "list-commands", false, "list remote commands via PSRP GetCommandMetadata (requires -shell psrp)")
+	flags.BoolVar(&o.cmdletMode, "cmdlet", false, "invoke command as a structured PSRP cmdlet instead of a script (for JEA NoLanguage endpoints)")
+	flags.Var(&b.paramSpecs, "param", "structured PSRP cmdlet parameter NAME=VALUE (repeatable, requires -cmdlet)")
+	flags.BoolVar(&o.rawOutput, "raw", false, "disable automatic Out-String formatting for PSRP scripts")
 	selectShell := func(enabledMode, disabledMode string) func(string) error {
 		return func(value string) error {
 			enabled, err := strconv.ParseBool(value)
@@ -183,6 +201,15 @@ func registerSessionAndControlFlags(flags *flag.FlagSet, o *options, b *flagBind
 }
 
 func parseOptions(args []string, stderr io.Writer) (options, error) {
+	prog := "winrm"
+	if len(os.Args) > 0 {
+		prog = os.Args[0]
+	}
+	return parseOptionsForProgram(prog, args, stderr)
+}
+
+func parseOptionsForProgram(progName string, args []string, stderr io.Writer) (options, error) {
+	defaultShell := defaultShellForProgram(progName)
 	o := options{
 		connectTimeout:      defaultCLIConnectTimeout,
 		addressFamily:       addressFamilyAny,
@@ -191,7 +218,7 @@ func parseOptions(args []string, stderr io.Writer) (options, error) {
 		serverAliveCountMax: defaultServerAliveCount,
 	}
 	b := &flagBindings{explicitKeys: make(map[string]bool)}
-	flags := newOptionFlagSet(&o, b)
+	flags := newOptionFlagSet(&o, b, defaultShell)
 	if err := flags.Parse(normalizeSSHFlags(args, flags)); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			if _, writeErr := io.Copy(stderr, &b.parseOutput); writeErr != nil {
@@ -206,6 +233,9 @@ func parseOptions(args []string, stderr io.Writer) (options, error) {
 	}
 	if b.requestTTY {
 		return o, errors.New("-t is unsupported: WinRM does not provide a pseudo-terminal; use -T or omit -t")
+	}
+	if defaultShell == shellPSRP {
+		b.explicitKeys["shell"] = true
 	}
 	recordExplicitFlags(flags, &o, b)
 	if err := applyPositionalArgs(&o, flags.Args()); err != nil {
@@ -227,7 +257,7 @@ func recordExplicitFlags(flags *flag.FlagSet, o *options, b *flagBindings) {
 		"i": "keytab", "keytab": "keytab", "sspi": "usesspi", "password-file": "passwordfile",
 		"https": "https", "ca": "cafile", "cert": "certfile", "key": "keyfile",
 		"shell": "shell", "ps": "shell", "cmd": "shell", "configuration": "configurationname",
-		"workdir": "workingdirectory",
+		"path": "path", "workdir": "workingdirectory",
 		"timeout": "timeout", "b": "bindaddress", "proxy": "proxy",
 		"e": "escapechar", "S": "controlpath",
 	}
@@ -255,6 +285,11 @@ func applyConfigAndOptions(o *options, b *flagBindings) error {
 	}
 	for _, spec := range b.envSpecs {
 		if err := addEnvPair(o, spec); err != nil {
+			return err
+		}
+	}
+	for _, spec := range b.paramSpecs {
+		if err := addPSRPParamPair(o, spec); err != nil {
 			return err
 		}
 	}
@@ -315,6 +350,19 @@ func validateExtendedOptions(o *options) error {
 	}
 	if o.noCommand && o.controlMaster == controlMasterNo {
 		return errors.New("-N requires ControlMaster (-M or -o ControlMaster=yes)")
+	}
+	return validatePSRPOptions(o)
+}
+
+func validatePSRPOptions(o *options) error {
+	if (o.listCommands || o.cmdletMode || len(o.psrpParams) > 0) && o.shell != shellPSRP {
+		return errors.New("-list-commands, -cmdlet, and -param require -shell psrp (or invoking via pssh/psrp symlink)")
+	}
+	if len(o.psrpParams) > 0 && !o.cmdletMode {
+		return errors.New("-param requires -cmdlet")
+	}
+	if o.cmdletMode && strings.TrimSpace(o.command) == "" {
+		return errors.New("-cmdlet requires a command name")
 	}
 	return nil
 }
@@ -571,6 +619,7 @@ func newClient(o options, prompt func() (string, error)) (*winrm.Client, error) 
 	}
 	endpoint := winrm.NewEndpoint(o.host, o.port, o.https, false, tlsFiles.CA, tlsFiles.Cert, tlsFiles.Key, o.timeout)
 	endpoint.TLSServerName = o.identityHost
+	endpoint.Path = o.path
 	params := *winrm.DefaultParameters
 	// Kerberos serializes requests, so idle Receive calls must yield to stdin.
 	params.Timeout = "PT1S"

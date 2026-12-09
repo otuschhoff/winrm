@@ -6,8 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
+
+	"golang.org/x/term"
 
 	"github.com/otuschhoff/winrm"
 	"github.com/otuschhoff/winrm/psrp"
@@ -18,6 +23,7 @@ const shellPSRP = "psrp"
 
 type cliHostUI struct {
 	mu     sync.Mutex
+	stdin  io.Reader
 	reader *bufio.Reader
 	stdout io.Writer
 	stderr io.Writer
@@ -25,6 +31,7 @@ type cliHostUI struct {
 
 func newCLIHostUI(stdin io.Reader, stdout, stderr io.Writer) *cliHostUI {
 	return &cliHostUI{
+		stdin:  stdin,
 		reader: bufio.NewReader(stdin),
 		stdout: stdout,
 		stderr: stderr,
@@ -57,7 +64,89 @@ func (h *cliHostUI) ReadLine(ctx context.Context) (string, error) {
 }
 
 func (h *cliHostUI) ReadLineAsSecureString(ctx context.Context) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if f, ok := h.stdin.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
+		return readMaskedTerminalLine(ctx, f, h.stderr)
+	}
 	return h.ReadLine(ctx)
+}
+
+func (h *cliHostUI) PromptForChoice(
+	ctx context.Context,
+	caption, message string,
+	choices []string,
+	defaultChoice int,
+) (int, error) {
+	h.mu.Lock()
+	if caption != "" {
+		_, _ = fmt.Fprintln(h.stderr, caption)
+	}
+	if message != "" {
+		_, _ = fmt.Fprintln(h.stderr, message)
+	}
+	for i, ch := range choices {
+		marker := " "
+		if i == defaultChoice {
+			marker = "*"
+		}
+		_, _ = fmt.Fprintf(h.stderr, "  [%d]%s %s\n", i, marker, ch)
+	}
+	_, _ = fmt.Fprintf(h.stderr, "Choice [%d]: ", defaultChoice)
+	h.mu.Unlock()
+
+	line, err := h.ReadLine(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return matchChoiceAnswer(strings.TrimSpace(line), choices, defaultChoice)
+}
+
+func matchChoiceAnswer(answer string, choices []string, defaultChoice int) (int, error) {
+	if answer == "" {
+		return defaultChoice, nil
+	}
+	if idx, err := strconv.Atoi(answer); err == nil && idx >= 0 && idx < len(choices) {
+		return idx, nil
+	}
+	lowerAns := strings.ToLower(answer)
+	for i, ch := range choices {
+		clean := strings.ToLower(strings.ReplaceAll(ch, "&", ""))
+		if clean == lowerAns || strings.HasPrefix(clean, lowerAns) {
+			return i, nil
+		}
+	}
+	return 0, fmt.Errorf("invalid choice %q", answer)
+}
+
+func readMaskedTerminalLine(ctx context.Context, input *os.File, stderr io.Writer) (string, error) {
+	fd := int(input.Fd())
+	state, err := term.GetState(fd)
+	if err != nil {
+		return "", fmt.Errorf("read terminal state: %w", err)
+	}
+	type result struct {
+		line []byte
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		line, readErr := term.ReadPassword(fd)
+		done <- result{line, readErr}
+	}()
+	var line []byte
+	select {
+	case r := <-done:
+		line, err = r.line, r.err
+	case <-ctx.Done():
+		err = errors.Join(ctx.Err(), term.Restore(fd, state))
+	}
+	_, newlineErr := fmt.Fprintln(stderr)
+	if err = errors.Join(err, newlineErr); err != nil {
+		return "", err
+	}
+	return string(line), nil
 }
 
 func runClientPSRP(
@@ -88,16 +177,74 @@ func runPSRPSession(
 	stdout, stderr io.Writer,
 	interrupts *interruptHandler,
 ) (int, error) {
+	if o.listCommands {
+		return runPSRPListCommands(ctx, pool, o.command, stdout)
+	}
 	if o.command != "" {
-		return runPSRPPipeline(ctx, pool, o.command, stdout, stderr, interrupts)
+		return runPSRPPipeline(ctx, pool, o, o.command, stdin, stdout, stderr, interrupts)
 	}
 	return runPSRPInteractive(ctx, pool, o, stdin, stdout, stderr, interrupts)
+}
+
+func runPSRPListCommands(ctx context.Context, pool *psrp.RunspacePool, pattern string, stdout io.Writer) (int, error) {
+	var patterns []string
+	if trimmed := strings.TrimSpace(pattern); trimmed != "" {
+		patterns = []string{trimmed}
+	}
+	cmds, err := pool.GetCommandMetadata(ctx, patterns)
+	if err != nil {
+		return exitCodeGeneral, withOperation("list PSRP commands", "Could not query remote command metadata via GetCommandMetadata.", err)
+	}
+	for _, cmd := range cmds {
+		if len(cmd.Parameters) > 0 {
+			_, _ = fmt.Fprintf(stdout, "%s (%s) [%s]\n", cmd.Name, cmd.CommandType, strings.Join(cmd.Parameters, ", "))
+		} else {
+			_, _ = fmt.Fprintf(stdout, "%s (%s)\n", cmd.Name, cmd.CommandType)
+		}
+	}
+	return 0, nil
+}
+
+func buildPSRPCommands(o options, script string) []psrp.Command {
+	if o.cmdletMode {
+		return []psrp.Command{{
+			Name:       script,
+			IsScript:   false,
+			Parameters: sortedPSRPParameters(o.psrpParams),
+		}}
+	}
+	cmds := []psrp.Command{{Name: script, IsScript: true}}
+	if !o.rawOutput {
+		cmds = append(cmds, psrp.Command{
+			Name:       "Out-String",
+			Parameters: []psrp.Parameter{{Name: "Stream", Value: true}},
+		})
+	}
+	return cmds
+}
+
+func sortedPSRPParameters(params map[string]string) []psrp.Parameter {
+	if len(params) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(params))
+	for k := range params {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	out := make([]psrp.Parameter, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, psrp.Parameter{Name: k, Value: params[k]})
+	}
+	return out
 }
 
 func runPSRPPipeline(
 	ctx context.Context,
 	pool *psrp.RunspacePool,
+	o options,
 	script string,
+	stdin io.ReadCloser,
 	stdout, stderr io.Writer,
 	interrupts *interruptHandler,
 ) (int, error) {
@@ -112,7 +259,22 @@ func runPSRPPipeline(
 		defer interrupts.set(prev)
 	}
 
-	pl := pool.NewPipeline(psrp.Command{Name: script, IsScript: true}).SetHandlers(psrp.StreamHandlers{
+	pl := pool.NewPipeline(buildPSRPCommands(o, script)...).SetHandlers(psrpStreamHandlers(stdout, stderr))
+	res, err := executePSRPPipeline(plCtx, pl, o, stdin)
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return exitCodeInterrupt, nil
+		}
+		return exitCodeGeneral, withOperation("run PSRP pipeline", "The remote PowerShell pipeline failed. See Details for the error record.", err)
+	}
+	if res != nil && len(res.Errors) > 0 {
+		return exitCodeGeneral, nil
+	}
+	return 0, nil
+}
+
+func psrpStreamHandlers(stdout, stderr io.Writer) psrp.StreamHandlers {
+	return psrp.StreamHandlers{
 		OnOutput: func(val any) {
 			_, _ = fmt.Fprintln(stdout, formatPSRPValue(val))
 		},
@@ -135,18 +297,50 @@ func runPSRPPipeline(
 				_, _ = fmt.Fprintln(stdout, rec.Message)
 			}
 		},
-	})
-	res, err := pl.Invoke(plCtx)
-	if err != nil {
-		if errors.Is(err, context.Canceled) {
-			return exitCodeInterrupt, nil
+	}
+}
+
+func executePSRPPipeline(ctx context.Context, pl *psrp.Pipeline, o options, stdin io.ReadCloser) (*psrp.PipelineResult, error) {
+	if err := pl.Start(ctx); err != nil {
+		return nil, fmt.Errorf("start PSRP pipeline: %w", err)
+	}
+	if stdin != nil && !o.redirectNull && !interactiveInput(o, stdin) {
+		if err := sendPipedStdinToPipeline(ctx, pl, stdin); err != nil {
+			return nil, err
 		}
-		return exitCodeGeneral, withOperation("run PSRP pipeline", "The remote PowerShell pipeline failed. See Details for the error record.", err)
 	}
-	if res != nil && len(res.Errors) > 0 {
-		return exitCodeGeneral, nil
+	if err := pl.CloseInput(ctx); err != nil {
+		return nil, fmt.Errorf("close PSRP pipeline input: %w", err)
 	}
-	return 0, nil
+	res, err := pl.Wait(ctx)
+	if err != nil {
+		return res, fmt.Errorf("wait PSRP pipeline: %w", err)
+	}
+	return res, nil
+}
+
+func sendPipedStdinToPipeline(ctx context.Context, pl *psrp.Pipeline, stdin io.Reader) error {
+	scanner := bufio.NewScanner(stdin)
+	for scanner.Scan() {
+		if err := pl.SendInput(ctx, scanner.Text()); err != nil {
+			return fmt.Errorf("send PSRP pipeline input: %w", err)
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return fmt.Errorf("read piped stdin: %w", err)
+	}
+	return nil
+}
+
+func formatPSRPPrompt(o options) string {
+	host := o.host
+	if host == "" {
+		host = "remote"
+	}
+	if o.configuration != "" && !strings.EqualFold(o.configuration, psrp.DefaultConfiguration) {
+		return fmt.Sprintf("[%s (%s)]: PS> ", host, o.configuration)
+	}
+	return fmt.Sprintf("[%s]: PS> ", host)
 }
 
 func runPSRPInteractive(
@@ -160,27 +354,23 @@ func runPSRPInteractive(
 	sessionCtx, sessionCancel := context.WithCancel(ctx)
 	defer sessionCancel()
 
-	var reader io.Reader = stdin
-	if interactiveInput(o, stdin) {
-		if esc, enabled, _ := parseEscapeChar(o.escapeChar); enabled {
-			reader = newEscapeFilter(stdin, esc, stderr, sessionCancel)
-		}
-	}
-
+	isTTY := interactiveInput(o, stdin)
+	reader := psrpInteractiveReader(o, stdin, isTTY, stderr, sessionCancel)
+	prompt := formatPSRPPrompt(o)
 	scanner := bufio.NewScanner(reader)
 	lastCode := 0
-	for scanner.Scan() {
-		if sessionCtx.Err() != nil {
+	for {
+		line, ok := readNextPSRPLine(scanner, stdout, prompt, isTTY)
+		if !ok || sessionCtx.Err() != nil {
 			break
 		}
-		line := strings.TrimSpace(scanner.Text())
 		if line == "" {
 			continue
 		}
 		if strings.EqualFold(line, "exit") {
 			break
 		}
-		code, err := runPSRPPipeline(sessionCtx, pool, line, stdout, stderr, interrupts)
+		code, err := runPSRPPipeline(sessionCtx, pool, o, line, nil, stdout, stderr, interrupts)
 		lastCode = code
 		if err != nil {
 			_, _ = fmt.Fprintln(stderr, err.Error())
@@ -190,6 +380,26 @@ func runPSRPInteractive(
 		return exitCodeGeneral, withOperation("read PSRP stdin", "Could not read local stdin.", err)
 	}
 	return lastCode, nil
+}
+
+func psrpInteractiveReader(o options, stdin io.Reader, isTTY bool, stderr io.Writer, cancel context.CancelFunc) io.Reader {
+	if !isTTY {
+		return stdin
+	}
+	if esc, enabled, _ := parseEscapeChar(o.escapeChar); enabled {
+		return newEscapeFilter(stdin, esc, stderr, cancel)
+	}
+	return stdin
+}
+
+func readNextPSRPLine(scanner *bufio.Scanner, stdout io.Writer, prompt string, isTTY bool) (string, bool) {
+	if isTTY {
+		_, _ = io.WriteString(stdout, prompt)
+	}
+	if !scanner.Scan() {
+		return "", false
+	}
+	return strings.TrimSpace(scanner.Text()), true
 }
 
 func formatPSRPValue(val any) string {

@@ -243,6 +243,8 @@ func applyCoreOption(o *options, key, value string) (bool, error) {
 		o.shell = value
 	case "configurationname":
 		o.configuration = value
+	case "path":
+		o.path = value
 	case "workingdirectory":
 		o.workDir = value
 	case "setenv":
@@ -362,6 +364,18 @@ func addEnvPair(o *options, raw string) error {
 	return nil
 }
 
+func addPSRPParamPair(o *options, raw string) error {
+	k, v, ok := strings.Cut(raw, "=")
+	if !ok || strings.TrimSpace(k) == "" {
+		return fmt.Errorf("invalid PSRP parameter %q (expected NAME=VALUE)", raw)
+	}
+	if o.psrpParams == nil {
+		o.psrpParams = make(map[string]string)
+	}
+	o.psrpParams[strings.TrimSpace(k)] = v
+	return nil
+}
+
 func applySendEnv(o *options, pattern string) {
 	for _, entry := range os.Environ() {
 		k, v, ok := strings.Cut(entry, "=")
@@ -437,9 +451,10 @@ func printEffectiveConfig(w io.Writer, o options) error {
 		fmt.Sprintf("usesspi %t", o.useSSPI),
 		"cafile " + o.caFile,
 		"certfile " + o.certFile,
-		"configurationname " + o.configuration,
 		"keyfile " + o.keyFile,
 		"shell " + o.shell,
+		"configurationname " + o.configuration,
+		"path " + o.path,
 		"workingdirectory " + o.workDir,
 		"timeout " + o.timeout.String(),
 		"connecttimeout " + o.connectTimeout.String(),

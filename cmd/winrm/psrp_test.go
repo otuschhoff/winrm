@@ -58,6 +58,8 @@ type fakeCLIPSServer struct {
 	cmdCount    int
 	lastPL      psrp.GUID
 	lastScript  string
+	lastMsgType psrp.MessageType
+	pipedInputs []string
 }
 
 func newFakeCLIPSServer() *fakeCLIPSServer {
@@ -113,9 +115,21 @@ func (s *fakeCLIPSServer) ingest(b64 string) {
 		if s.poolID == psrp.ZeroGUID {
 			s.poolID = dec.RunspacePoolID
 		}
-		if dec.Type == psrp.MessageCreatePipeline {
+		//nolint:exhaustive // Only test-relevant inbound message types are inspected.
+		switch dec.Type {
+		case psrp.MessageCreatePipeline:
 			s.lastPL = dec.PipelineID
+			s.lastMsgType = dec.Type
 			s.lastScript = extractFirstScript(dec.Data)
+		case psrp.MessageGetCommandMetadata:
+			s.lastPL = dec.PipelineID
+			s.lastMsgType = dec.Type
+		case psrp.MessagePipelineInput:
+			if v, err := psrp.DecodeCLIXML(dec.Data); err == nil {
+				if str, ok := v.(string); ok {
+					s.pipedInputs = append(s.pipedInputs, str)
+				}
+			}
 		}
 	}
 }
@@ -201,7 +215,18 @@ func (s *fakeCLIPSServer) handler(w http.ResponseWriter, r *http.Request) {
 			_, _ = io.WriteString(w, cliSoapWrap(cliReceiveBody([][]byte{chunk}, false)))
 			return
 		}
-		outChunk := s.encode(psrp.MessagePipelineOutput, s.lastPL, "echo:"+s.lastScript)
+		var outChunk []byte
+		if s.lastMsgType == psrp.MessageGetCommandMetadata {
+			outChunk = s.encode(psrp.MessagePipelineOutput, s.lastPL, &psrp.PSObject{
+				Extended: map[string]any{
+					"Name":        "Get-Service",
+					"CommandType": "Cmdlet",
+					"Parameters":  &psrp.PSObject{Dictionary: map[string]any{"Name": nil}},
+				},
+			})
+		} else {
+			outChunk = s.encode(psrp.MessagePipelineOutput, s.lastPL, "echo:"+s.lastScript)
+		}
 		stateChunk := s.encode(psrp.MessagePipelineState, s.lastPL, &psrp.PSObject{
 			Extended: map[string]any{"PipelineState": int32(psrp.PipelineCompleted)},
 		})
@@ -314,5 +339,135 @@ func TestDirectPSRPAndControlMasterPoolReuse(t *testing.T) {
 	}
 	if deletes != 1 {
 		t.Fatalf("expected ControlMaster.stop() to delete pooled RunspacePool once, got %d Delete calls", deletes)
+	}
+}
+
+func TestPSRPSymlinkImpliesShellPSRPAndFlags(t *testing.T) {
+	var stderr bytes.Buffer
+
+	for _, prog := range []string{"pssh", "/usr/local/bin/pssh", "psrp", `C:\bin\psrp.exe`, "PSSH"} {
+		o, err := parseOptionsForProgram(prog, []string{"-F", "none", "-l", "alice", "host.example", "Get-Date"}, &stderr)
+		if err != nil {
+			t.Fatalf("parseOptionsForProgram(%q): %v", prog, err)
+		}
+		if o.shell != shellPSRP {
+			t.Fatalf("prog %q: shell = %q, want %q", prog, o.shell, shellPSRP)
+		}
+	}
+
+	// Regular winrm defaults to powershell; explicit -cmd overrides pssh symlink.
+	oWinrm, err := parseOptionsForProgram("winrm", []string{"-F", "none", "-l", "alice", "host.example"}, &stderr)
+	if err != nil || oWinrm.shell != shellPowerShell {
+		t.Fatalf("winrm default shell = %q, %v", oWinrm.shell, err)
+	}
+	oOverride, err := parseOptionsForProgram("pssh", []string{"-F", "none", "-cmd", "-l", "alice", "host.example"}, &stderr)
+	if err != nil || oOverride.shell != shellCmd {
+		t.Fatalf("pssh -cmd override = %q, %v", oOverride.shell, err)
+	}
+
+	// -path, -cmdlet, -param, -raw, and -list-commands validation.
+	oJEA, err := parseOptionsForProgram("psrp", []string{
+		"-F", "none",
+		"-path", "/PowerShell",
+		"-configuration", "Microsoft.Exchange",
+		"-cmdlet",
+		"-param", "Name=WinRM",
+		"-l", "alice",
+		"host.example",
+		"Get-Service",
+	}, &stderr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if oJEA.path != "/PowerShell" || !oJEA.cmdletMode || oJEA.psrpParams["Name"] != "WinRM" {
+		t.Fatalf("unexpected JEA options: %+v", oJEA)
+	}
+	var cfgOut bytes.Buffer
+	if err := printEffectiveConfig(&cfgOut, oJEA); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(cfgOut.String(), "path /PowerShell\n") {
+		t.Fatalf("-G missing path:\n%s", cfgOut.String())
+	}
+
+	// -list-commands rejected without -shell psrp.
+	if _, err := parseOptionsForProgram("winrm", []string{"-F", "none", "-list-commands", "-l", "alice", "host.example"}, &stderr); err == nil {
+		t.Fatal("expected error for -list-commands without -shell psrp")
+	}
+	// -param rejected without -cmdlet.
+	if _, err := parseOptionsForProgram("pssh", []string{"-F", "none", "-param", "Name=WinRM", "-l", "alice", "host.example", "Get-Service"}, &stderr); err == nil {
+		t.Fatal("expected error for -param without -cmdlet")
+	}
+}
+
+func TestPSRPFormattingPipedStdinMetadataAndHostUI(t *testing.T) {
+	// buildPSRPCommands checks Out-String -Stream vs -raw vs -cmdlet.
+	scriptCmds := buildPSRPCommands(options{shell: shellPSRP}, "Get-Service")
+	if len(scriptCmds) != 2 || !scriptCmds[0].IsScript || scriptCmds[1].Name != "Out-String" {
+		t.Fatalf("expected script + Out-String -Stream, got %+v", scriptCmds)
+	}
+	rawCmds := buildPSRPCommands(options{shell: shellPSRP, rawOutput: true}, "Get-Service")
+	if len(rawCmds) != 1 || !rawCmds[0].IsScript {
+		t.Fatalf("expected raw single script, got %+v", rawCmds)
+	}
+	jeaCmds := buildPSRPCommands(options{shell: shellPSRP, cmdletMode: true, psrpParams: map[string]string{"Name": "WinRM"}}, "Get-Service")
+	if len(jeaCmds) != 1 || jeaCmds[0].IsScript || len(jeaCmds[0].Parameters) != 1 || jeaCmds[0].Parameters[0].Name != "Name" {
+		t.Fatalf("expected structured cmdlet, got %+v", jeaCmds)
+	}
+
+	// Prompt formatting.
+	if p := formatPSRPPrompt(options{host: "dc01"}); p != "[dc01]: PS> " {
+		t.Fatalf("prompt = %q", p)
+	}
+	if p := formatPSRPPrompt(options{host: "ex01", configuration: "Microsoft.Exchange"}); p != "[ex01 (Microsoft.Exchange)]: PS> " {
+		t.Fatalf("prompt(cfg) = %q", p)
+	}
+
+	// HostUI PromptForChoice & ReadLineAsSecureString (non-TTY fallback).
+	var hostOut, hostErr bytes.Buffer
+	ui := newCLIHostUI(strings.NewReader("n\nsecret-val\n"), &hostOut, &hostErr)
+	choice, err := ui.PromptForChoice(context.Background(), "Confirm", "Continue?", []string{"&Yes", "&No"}, 0)
+	if err != nil || choice != 1 {
+		t.Fatalf("PromptForChoice = %d, %v (want 1)", choice, err)
+	}
+	sec, err := ui.ReadLineAsSecureString(context.Background())
+	if err != nil || sec != "secret-val" {
+		t.Fatalf("ReadLineAsSecureString = %q, %v", sec, err)
+	}
+
+	// End-to-end piped stdin -> SendInput and -list-commands -> GetCommandMetadata.
+	fake := newFakeCLIPSServer()
+	srv := httptest.NewServer(http.HandlerFunc(fake.handler))
+	defer srv.Close()
+	client := newFakeCLIClient(t, srv)
+
+	var stdout, stderr bytes.Buffer
+	code, err := runClientShell(context.Background(), client, options{
+		host:    "win.example",
+		shell:   shellPSRP,
+		command: "$input",
+	}, io.NopCloser(strings.NewReader("line1\nline2\n")), &stdout, &stderr, nil)
+	if err != nil || code != 0 {
+		t.Fatalf("piped stdin PSRP failed: code=%d err=%v", code, err)
+	}
+	fake.mu.Lock()
+	gotInputs := append([]string(nil), fake.pipedInputs...)
+	fake.mu.Unlock()
+	if strings.Join(gotInputs, ",") != "line1,line2" {
+		t.Fatalf("pipedInputs = %v, want [line1 line2]", gotInputs)
+	}
+
+	stdout.Reset()
+	code, err = runClientShell(context.Background(), client, options{
+		host:         "win.example",
+		shell:        shellPSRP,
+		listCommands: true,
+		command:      "Get-*",
+	}, io.NopCloser(strings.NewReader("")), &stdout, &stderr, nil)
+	if err != nil || code != 0 {
+		t.Fatalf("-list-commands failed: code=%d err=%v", code, err)
+	}
+	if !strings.Contains(stdout.String(), "Get-Service (Cmdlet) [Name]") {
+		t.Fatalf("-list-commands stdout = %q", stdout.String())
 	}
 }
