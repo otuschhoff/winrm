@@ -32,3 +32,24 @@ func TestEndpointWithTimeout(t *testing.T) {
 		t.Fatalf("Timeout = %v, want %v", endpoint.Timeout, 120*time.Second)
 	}
 }
+
+func TestEndpointCustomPath(t *testing.T) {
+	cases := []struct {
+		name string
+		path string
+		want string
+	}{
+		{name: "default empty", path: "", want: "https://mail.example.com:5986/wsman"},
+		{name: "whitespace falls back", path: "   ", want: "https://mail.example.com:5986/wsman"},
+		{name: "leading slash", path: "/PowerShell", want: "https://mail.example.com:5986/PowerShell"},
+		{name: "missing leading slash", path: "PowerShell", want: "https://mail.example.com:5986/PowerShell"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ep := &Endpoint{Host: "mail.example.com", Port: 5986, HTTPS: true, Path: tc.path}
+			if got := ep.url(); got != tc.want {
+				t.Fatalf("url() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

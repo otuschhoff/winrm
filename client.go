@@ -164,6 +164,40 @@ type closeTransporter interface {
 	Close() error
 }
 
+// EndpointURL returns the target WS-Management endpoint URL configured for the client.
+func (c *Client) EndpointURL() string {
+	return c.url
+}
+
+// DoSOAP sends a WS-Management SOAP request using the client's configured transport,
+// enforcing client lifecycle state, envelope size limits, and structured SOAP fault decoding.
+func (c *Client) DoSOAP(ctx context.Context, request *soap.SoapMessage) (string, error) {
+	if request == nil {
+		return "", errors.New("SOAP request is required")
+	}
+	if c.EnvelopeSize > 0 {
+		if requestSize := len(request.String()); requestSize > c.EnvelopeSize {
+			return "", fmt.Errorf("SOAP request size %d exceeds envelope size %d", requestSize, c.EnvelopeSize)
+		}
+	}
+	operationContext, finishOperation, err := c.beginOperation(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer finishOperation()
+
+	response, err := c.sendRequestContext(operationContext, request)
+	if err != nil {
+		if responseError, ok := errors.AsType[*httpResponseError](err); ok {
+			if fault, faultErr := parseSOAPFaultResponse(responseError.body); faultErr == nil {
+				return "", fault
+			}
+		}
+		return "", err
+	}
+	return response, nil
+}
+
 func (c *Client) sendRequestContext(ctx context.Context, request *soap.SoapMessage) (string, error) {
 	if transport, ok := c.http.(contextTransporter); ok {
 		return transport.PostContext(ctx, c, request)

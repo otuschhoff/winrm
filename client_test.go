@@ -392,3 +392,59 @@ func TestReplaceDial(t *testing.T) {
 		t.Fatal("expected custom dialer to be used")
 	}
 }
+
+func TestClientDoSOAP(t *testing.T) {
+	endpoint := NewEndpoint("host.example.test", 5986, true, false, nil, nil, nil, 0)
+	endpoint.Path = "/PowerShell"
+	client, err := NewClient(endpoint, "Administrator", "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := client.EndpointURL(); got != "https://host.example.test:5986/PowerShell" {
+		t.Fatalf("EndpointURL() = %q", got)
+	}
+
+	// Nil request rejected.
+	if _, err := client.DoSOAP(context.Background(), nil); err == nil {
+		t.Fatal("expected error for nil SOAP request")
+	}
+
+	// Success round-trip.
+	msg := soap.NewMessage()
+	msg.CreateBodyElement("Identify", soap.DOM_NS_WSMAN_ID)
+	client.http = &Requester{http: func(_ *Client, request *soap.SoapMessage) (string, error) {
+		if !strings.Contains(request.String(), "wsmid:Identify") {
+			t.Errorf("unexpected request body: %s", request.String())
+		}
+		return "<s:Envelope/>", nil
+	}}
+	resp, err := client.DoSOAP(context.Background(), msg)
+	if err != nil || resp != "<s:Envelope/>" {
+		t.Fatalf("DoSOAP() = %q, %v; want <s:Envelope/>, nil", resp, err)
+	}
+
+	// HTTP 500 SOAP fault decoded into *SOAPFaultError (including ErrOperationTimeout).
+	client.http = &Requester{http: func(_ *Client, _ *soap.SoapMessage) (string, error) {
+		return "", &httpResponseError{statusCode: http.StatusInternalServerError, body: operationTimeoutResponse}
+	}}
+	_, err = client.DoSOAP(context.Background(), msg)
+	var fault *SOAPFaultError
+	if !errors.As(err, &fault) || !errors.Is(err, ErrOperationTimeout) {
+		t.Fatalf("DoSOAP fault = %v, want *SOAPFaultError matching ErrOperationTimeout", err)
+	}
+
+	// Envelope size bound enforced.
+	client.EnvelopeSize = 10
+	if _, err := client.DoSOAP(context.Background(), msg); err == nil || !strings.Contains(err.Error(), "exceeds envelope size") {
+		t.Fatalf("oversized DoSOAP err = %v, want envelope size error", err)
+	}
+	client.EnvelopeSize = defaultEnvelopeSize
+
+	// Closed client rejected.
+	if err := client.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.DoSOAP(context.Background(), msg); err == nil {
+		t.Fatal("expected error calling DoSOAP on closed client")
+	}
+}

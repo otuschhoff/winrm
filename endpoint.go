@@ -4,6 +4,7 @@ import (
 	"net"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -22,6 +23,8 @@ type Endpoint struct {
 	Insecure bool
 	// if set, used to verify the hostname on the returned certificate
 	TLSServerName string
+	// optional URL path on the WinRM endpoint (defaults to "/wsman", e.g. "/PowerShell" for Exchange)
+	Path string
 	// pointer pem certs, and key
 	CACert []byte // cert auth to intdetify the server cert
 	Key    []byte // public key for client auth connections
@@ -34,6 +37,7 @@ type Endpoint struct {
 const (
 	schemeHTTP             = "http"
 	schemeHTTPS            = "https"
+	defaultEndpointPath    = "/wsman"
 	defaultEndpointTimeout = 60 * time.Second
 )
 
@@ -42,11 +46,17 @@ func (ep *Endpoint) url() string {
 	if ep.HTTPS {
 		scheme = schemeHTTPS
 	}
+	endpointPath := strings.TrimSpace(ep.Path)
+	if endpointPath == "" {
+		endpointPath = defaultEndpointPath
+	} else if !strings.HasPrefix(endpointPath, "/") {
+		endpointPath = "/" + endpointPath
+	}
 
 	u := &url.URL{
 		Scheme: scheme,
 		Host:   net.JoinHostPort(ep.Host, strconv.Itoa(ep.Port)),
-		Path:   "/wsman",
+		Path:   endpointPath,
 	}
 
 	return u.String()

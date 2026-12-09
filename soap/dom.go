@@ -80,6 +80,7 @@ type Element struct {
 	declaredNS []Namespace
 	attrs      []xmlAttr
 	content    string
+	rawContent bool
 	children   []*Element
 }
 
@@ -124,6 +125,13 @@ func (e *Element) SetAttr(name, value string) {
 // SetContent sets the text or CDATA content of e.
 func (e *Element) SetContent(content string) {
 	e.content = content
+	e.rawContent = false
+}
+
+// SetRawContent sets pre-encoded inner XML content on e without escaping.
+func (e *Element) SetRawContent(rawXML string) {
+	e.content = rawXML
+	e.rawContent = true
 }
 
 // String serializes the element subtree to compact XML.
@@ -151,13 +159,16 @@ func (e *Element) writeTo(b *strings.Builder, pretty bool, depth int) {
 		return
 	}
 	b.WriteByte('>')
-	if len(e.children) > 0 {
+	switch {
+	case len(e.children) > 0:
 		writeNewline(b, pretty)
 		for _, child := range e.children {
 			child.writeTo(b, pretty, depth+1)
 		}
 		writeIndent(b, pretty, depth)
-	} else {
+	case e.rawContent:
+		b.WriteString(e.content)
+	default:
 		writeXMLContent(b, e.content)
 	}
 	b.WriteString("</")
