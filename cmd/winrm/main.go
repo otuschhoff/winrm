@@ -1,10 +1,8 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"net"
@@ -13,12 +11,11 @@ import (
 	"os"
 	"os/signal"
 	"os/user"
-	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/otuschhoff/gokrb5/v8/config"
+	"github.com/spf13/cobra"
 
 	"github.com/otuschhoff/winrm"
 	"github.com/otuschhoff/winrm/eventing"
@@ -80,240 +77,6 @@ type options struct {
 	eventFromStart, eventOnce                                bool
 	timeout, connectTimeout, serverAliveInterval             time.Duration
 	eventExpires, eventHeartbeat, eventPullTimeout           time.Duration
-}
-
-type stringListFlag []string
-
-func (s *stringListFlag) String() string { return strings.Join(*s, ",") }
-
-func (s *stringListFlag) Set(v string) error {
-	*s = append(*s, v)
-	return nil
-}
-
-type flagBindings struct {
-	requestTTY   bool
-	disableTTY   bool
-	forceIPv4    bool
-	forceIPv6    bool
-	controlMast  bool
-	optionSpecs  stringListFlag
-	envSpecs     stringListFlag
-	paramSpecs   stringListFlag
-	keySpecs     stringListFlag
-	parseOutput  bytes.Buffer
-	explicitKeys map[string]bool
-}
-
-func defaultShellForProgram(progName string) string {
-	normalized := strings.ReplaceAll(progName, `\`, "/")
-	base := strings.ToLower(strings.TrimSuffix(filepath.Base(normalized), ".exe"))
-	switch base {
-	case "pssh", shellPSRP:
-		return shellPSRP
-	case "cimsh", "winrm-cim":
-		return shellCIM
-	case "winev", "winrm-events":
-		return shellEvents
-	default:
-		return shellPowerShell
-	}
-}
-
-func newOptionFlagSet(o *options, b *flagBindings, defaultShell string) *flag.FlagSet {
-	flags := flag.NewFlagSet("winrm", flag.ContinueOnError)
-	flags.SetOutput(&b.parseOutput)
-	flags.Usage = func() {
-		_, _ = fmt.Fprintln(flags.Output(), "Usage: winrm [options] [user@]host [command [argument ...]]")
-		_, _ = fmt.Fprintln(flags.Output(), "       winrm [options] -host host [-command command]")
-		_, _ = fmt.Fprintln(flags.Output(), "\nOptions must precede the destination. WinRM does not provide a PTY or port forwarding.")
-		flags.PrintDefaults()
-	}
-	registerCoreFlags(flags, o, b, defaultShell)
-	registerEventFlags(flags, o)
-	registerAuthAndNetFlags(flags, o, b)
-	registerSessionAndControlFlags(flags, o, b)
-	return flags
-}
-
-func registerEventFlags(flags *flag.FlagSet, o *options) {
-	flags.StringVar(&o.eventChannel, "channel", "", "Windows Event Log channel (default System, requires -shell events or winev)")
-	flags.StringVar(&o.eventXPath, "xpath", "", "MS-EVEN6 XPath filter selector (default *)")
-	flags.StringVar(&o.eventBookmarkFile, "bookmark-file", "", "path to persist and resume MS-EVEN6 BookmarkList XML")
-	flags.BoolVar(&o.eventFromStart, "from-start", false, "read existing events from start/bookmark (ReadExistingEvents)")
-	flags.BoolVar(&o.eventOnce, "once", false, "exit after first non-empty event batch or heartbeat")
-	flags.IntVar(&o.eventMaxEvents, "max-events", 0, "stop after printing N events (0 = unlimited)")
-	flags.IntVar(&o.eventMaxElements, "max-elements", 0, "maximum events requested per Pull batch (default 100)")
-	flags.StringVar(&o.eventContentFormat, "content-format", "", "WS-Eventing ContentFormat: RenderedText (default) or Events")
-	flags.StringVar(&o.eventLocale, "locale", "", "locale for RenderedText event messages (default en-US)")
-	flags.DurationVar(&o.eventExpires, "expires", 0, "event subscription lease duration (default 10m)")
-	flags.DurationVar(&o.eventHeartbeat, "heartbeat", 0, "event subscription heartbeat interval (default 60s)")
-	flags.DurationVar(&o.eventPullTimeout, "pull-timeout", 0, "per-Pull MaxTime duration (default 30s)")
-}
-
-func registerCoreFlags(flags *flag.FlagSet, o *options, b *flagBindings, defaultShell string) {
-	flags.StringVar(&o.host, "host", "", "destination hostname (legacy alternative to [user@]host)")
-	flags.StringVar(&o.user, "l", "", "login username (defaults to destination user or local username)")
-	flags.StringVar(&o.user, "user", "", "alias for -l; accepts user@REALM")
-	flags.IntVar(&o.port, "p", 0, "WinRM port (default 5985, or 5986 with -https)")
-	flags.IntVar(&o.port, "port", 0, "alias for -p")
-	flags.BoolVar(&b.disableTTY, "T", false, "disable pseudo-terminal allocation (WinRM always runs without a PTY)")
-	flags.BoolVar(&b.requestTTY, "t", false, "request a pseudo-terminal (unsupported by WinRM)")
-	flags.StringVar(&o.shell, "shell", defaultShell, "shell mode: powershell, ps (alias), psrp, cim, events, or cmd")
-	flags.StringVar(&o.configuration, "configuration", "", "PSRP session configuration name (e.g. Microsoft.PowerShell, Microsoft.Exchange, or JEA endpoint)")
-	flags.StringVar(&o.path, "path", "", "WinRM HTTP endpoint path (default /wsman, e.g. /PowerShell for Exchange)")
-	flags.BoolVar(&o.listCommands, "list-commands", false, "list remote commands via PSRP GetCommandMetadata (requires -shell psrp)")
-	flags.BoolVar(&o.cmdletMode, "cmdlet", false, "invoke command as a structured PSRP cmdlet instead of a script (for JEA NoLanguage endpoints)")
-	flags.Var(&b.paramSpecs, "param", "parameter NAME=VALUE for PSRP -cmdlet or CIM -op invoke (repeatable)")
-	flags.BoolVar(&o.rawOutput, "raw", false, "disable automatic Out-String formatting for PSRP scripts")
-	flags.StringVar(&o.cimNamespace, "namespace", "", "CIM/WMI namespace (default root/cimv2, requires -shell cim or cimsh)")
-	flags.StringVar(&o.cimOp, "op", "", "CIM operation: query, enumerate, get, invoke, dsc-test, or dsc-status")
-	flags.StringVar(&o.cimClass, "class", "", "CIM class name (for -op enumerate, get, invoke)")
-	flags.StringVar(&o.cimMethod, "method", "", "CIM method name (for -op invoke)")
-	flags.Var(&b.keySpecs, "key-selector", "CIM instance key selector KEY=VALUE (repeatable, for -op get or invoke)")
-	flags.StringVar(&o.cimFormat, "format", "", "output format: json or text (cim); text, json, or xml (events)")
-	selectShell := func(enabledMode, disabledMode string) func(string) error {
-		return func(value string) error {
-			enabled, err := strconv.ParseBool(value)
-			if err != nil {
-				return fmt.Errorf("parse shell flag value: %w", err)
-			}
-			o.shell = disabledMode
-			if enabled {
-				o.shell = enabledMode
-			}
-			return nil
-		}
-	}
-	flags.BoolFunc("ps", "use PowerShell mode (default)", selectShell(shellPowerShell, shellCmd))
-	flags.BoolFunc("cmd", "use legacy cmd.exe mode (shortcut for -shell cmd)", selectShell(shellCmd, shellPowerShell))
-	flags.StringVar(&o.command, "command", "", "run one command instead of an interactive shell")
-	flags.StringVar(&o.workDir, "workdir", "", "initial remote working directory")
-	flags.Var(&b.envSpecs, "env", "set remote environment variable KEY=VALUE (repeatable)")
-	flags.StringVar(&o.configFile, "F", "", "configuration file (default ~/.winrm/config, or none to disable)")
-	flags.Var(&b.optionSpecs, "o", "set configuration option Key=Value (repeatable)")
-	flags.BoolVar(&o.showConfig, "G", false, "print effective resolved configuration and exit")
-	flags.BoolVar(&o.showVersion, "V", false, "print client version and exit")
-}
-
-func registerAuthAndNetFlags(flags *flag.FlagSet, o *options, b *flagBindings) {
-	flags.StringVar(&o.auth, "auth", authKerberos, "authentication: kerberos, basic (requires HTTPS), or cert (requires HTTPS)")
-	flags.StringVar(&o.realm, "realm", "", "Kerberos realm (defaults to user realm or krb5.conf)")
-	flags.StringVar(&o.krbConfig, "krb-config", "/etc/krb5.conf", "Kerberos configuration file")
-	flags.StringVar(&o.ccache, "ccache", "", "Kerberos FILE credential cache instead of a password")
-	flags.StringVar(&o.keytab, "i", "", "Kerberos keytab file for authentication")
-	flags.StringVar(&o.keytab, "keytab", "", "alias for -i")
-	flags.BoolVar(&o.useSSPI, "sspi", false, "use current Windows user SSPI Kerberos credentials (Windows only)")
-	flags.StringVar(&o.passwordFile, "password-file", "", "password file (otherwise use WINRM_PASSWORD or prompt)")
-	flags.BoolVar(&o.https, "https", false, "use certificate-verified HTTPS")
-	flags.StringVar(&o.caFile, "ca", "", "PEM CA certificate for HTTPS")
-	flags.StringVar(&o.certFile, "cert", "", "PEM client certificate for HTTPS mutual authentication (-auth cert)")
-	flags.StringVar(&o.keyFile, "key", "", "PEM client private key for HTTPS mutual authentication (-auth cert)")
-	flags.DurationVar(&o.timeout, "timeout", defaultCLIRequestTimeout, "timeout per HTTP request (not total session duration)")
-	flags.BoolVar(&b.forceIPv4, "4", false, "force IPv4 addresses only")
-	flags.BoolVar(&b.forceIPv6, "6", false, "force IPv6 addresses only")
-	flags.StringVar(&o.bindAddress, "b", "", "local source IP address to bind")
-	flags.StringVar(&o.proxyURL, "proxy", "", "HTTP/HTTPS proxy URL")
-}
-
-func registerSessionAndControlFlags(flags *flag.FlagSet, o *options, b *flagBindings) {
-	flags.BoolFunc("v", "increase debug verbosity (-v redacted HTTP, -vv raw HTTP)", func(value string) error {
-		enabled, err := strconv.ParseBool(value)
-		if err != nil {
-			return fmt.Errorf("parse -v flag: %w", err)
-		}
-		if enabled {
-			o.verbosity++
-		}
-		return nil
-	})
-	flags.BoolVar(&o.quiet, "q", false, "quiet mode (suppress non-fatal diagnostic warnings)")
-	flags.StringVar(&o.logFile, "E", "", "append debug logs to file instead of stderr")
-	flags.BoolVar(&o.redirectNull, "n", false, "redirect stdin from /dev/null")
-	flags.StringVar(&o.escapeChar, "e", defaultEscapeChar, "escape character for interactive sessions (or none)")
-	flags.BoolVar(&b.controlMast, "M", false, "place client into ControlMaster mode for connection sharing")
-	flags.StringVar(&o.controlPath, "S", "", "Unix domain socket path for ControlMaster connection sharing")
-	flags.StringVar(&o.controlCommand, "O", "", "control an active ControlMaster process: check, exit, or stop")
-	flags.BoolVar(&o.noCommand, "N", false, "do not execute a remote command (valid with -M)")
-}
-
-func parseOptions(args []string, stderr io.Writer) (options, error) {
-	prog := "winrm"
-	if len(os.Args) > 0 {
-		prog = os.Args[0]
-	}
-	return parseOptionsForProgram(prog, args, stderr)
-}
-
-func parseOptionsForProgram(progName string, args []string, stderr io.Writer) (options, error) {
-	defaultShell := defaultShellForProgram(progName)
-	o := options{
-		connectTimeout:      defaultCLIConnectTimeout,
-		addressFamily:       addressFamilyAny,
-		escapeChar:          defaultEscapeChar,
-		controlMaster:       controlMasterNo,
-		serverAliveCountMax: defaultServerAliveCount,
-	}
-	b := &flagBindings{explicitKeys: make(map[string]bool)}
-	flags := newOptionFlagSet(&o, b, defaultShell)
-	if err := flags.Parse(normalizeSSHFlags(args, flags)); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			if _, writeErr := io.Copy(stderr, &b.parseOutput); writeErr != nil {
-				return o, withOperation("write help", "Could not display help. Check the stderr output destination.", writeErr)
-			}
-			return o, flag.ErrHelp
-		}
-		return o, fmt.Errorf("parse flags: %w", err)
-	}
-	if o.showVersion {
-		return o, nil
-	}
-	if b.requestTTY {
-		return o, errors.New("-t is unsupported: WinRM does not provide a pseudo-terminal; use -T or omit -t")
-	}
-	if defaultShell == shellPSRP || defaultShell == shellCIM || defaultShell == shellEvents {
-		b.explicitKeys["shell"] = true
-	}
-	recordExplicitFlags(flags, &o, b)
-	if err := applyPositionalArgs(&o, flags.Args()); err != nil {
-		return o, err
-	}
-	if err := applyConfigAndOptions(&o, b); err != nil {
-		return o, err
-	}
-	if o.controlCommand != "" && o.host == "" && o.controlPath != "" {
-		return o, nil
-	}
-	return finalizeParsedOptions(o)
-}
-
-func recordExplicitFlags(flags *flag.FlagSet, o *options, b *flagBindings) {
-	flagToConfigKey := map[string]string{
-		"host": "hostname", "l": "user", "user": "user", "p": "port", "port": "port",
-		"auth": "auth", "realm": "realm", "krb-config": "krbconfig", "ccache": "ccache",
-		"i": "keytab", "keytab": "keytab", "sspi": "usesspi", "password-file": "passwordfile",
-		"https": "https", "ca": "cafile", "cert": "certfile", "key": "keyfile",
-		"shell": "shell", "ps": "shell", "cmd": "shell", "configuration": "configurationname",
-		"path": "path", "namespace": "namespace", "workdir": "workingdirectory",
-		"timeout": "timeout", "b": "bindaddress", "proxy": "proxy",
-		"e": "escapechar", "S": "controlpath",
-	}
-	flags.Visit(func(f *flag.Flag) {
-		if k, ok := flagToConfigKey[f.Name]; ok {
-			b.explicitKeys[k] = true
-		}
-	})
-	if b.forceIPv4 && !b.forceIPv6 {
-		o.addressFamily = addressFamilyInet
-		b.explicitKeys["addressfamily"] = true
-	} else if b.forceIPv6 && !b.forceIPv4 {
-		o.addressFamily = addressFamilyInet6
-		b.explicitKeys["addressfamily"] = true
-	}
-	if b.controlMast {
-		o.controlMaster = controlMasterYes
-		b.explicitKeys["controlmaster"] = true
-	}
 }
 
 func applyConfigAndOptions(o *options, b *flagBindings) error {
@@ -621,81 +384,6 @@ func finalizeShellAndPort(o *options) error {
 	return nil
 }
 
-func normalizeSSHFlags(args []string, flags *flag.FlagSet) []string {
-	normalized := make([]string, 0, len(args))
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if arg == "--" || !strings.HasPrefix(arg, "-") || arg == "-" {
-			return append(normalized, args[i:]...)
-		}
-		if expanded, consumed, ok := normalizeKnownFlag(args, i, flags); ok {
-			normalized = append(normalized, expanded...)
-			i += consumed
-			continue
-		}
-		// Expand SSH-style attached arguments and groups, e.g. -p5985 or -Tp5985.
-		if expanded, consumed, ok := expandShortSSHFlag(args, i); ok {
-			normalized = append(normalized, expanded...)
-			i += consumed
-			continue
-		}
-		normalized = append(normalized, arg)
-	}
-	return normalized
-}
-
-func normalizeKnownFlag(args []string, index int, flags *flag.FlagSet) ([]string, int, bool) {
-	arg := args[index]
-	name, _, hasValue := strings.Cut(strings.TrimLeft(arg, "-"), "=")
-	f := flags.Lookup(name)
-	if f == nil {
-		return nil, 0, false
-	}
-	boolean, ok := f.Value.(interface{ IsBoolFlag() bool })
-	if !hasValue && (!ok || !boolean.IsBoolFlag()) && index+1 < len(args) {
-		return []string{arg, args[index+1]}, 1, true
-	}
-	return []string{arg}, 0, true
-}
-
-func isShortBoolSSHFlag(ch byte) bool {
-	return strings.IndexByte("Ttvnq46MNGV", ch) >= 0
-}
-
-func isShortValueSSHFlag(ch byte) bool {
-	return strings.IndexByte("lpFoibeESO", ch) >= 0
-}
-
-func expandShortSSHFlag(args []string, index int) ([]string, int, bool) {
-	arg := args[index]
-	if len(arg) <= 2 || arg[1] == '-' {
-		return nil, 0, false
-	}
-	short := arg[1:]
-	var expanded []string
-	for len(short) > 0 && isShortBoolSSHFlag(short[0]) {
-		expanded = append(expanded, "-"+short[:1])
-		short = short[1:]
-	}
-	if len(short) > 0 && isShortValueSSHFlag(short[0]) {
-		expanded = append(expanded, "-"+short[:1])
-		if len(short) > 1 {
-			return append(expanded, short[1:]), 0, true
-		}
-		if index+1 < len(args) {
-			return append(expanded, args[index+1]), 1, true
-		}
-		return expanded, 0, true
-	}
-	if short == "" {
-		return expanded, 0, true
-	}
-	if short != arg[1:] {
-		return append(expanded, "-"+short), 0, true
-	}
-	return nil, 0, false
-}
-
 func buildNetworkDialer(o options) func(network, addr string) (net.Conn, error) {
 	if o.connectTimeout == defaultCLIConnectTimeout && o.addressFamily == addressFamilyAny && o.bindAddress == "" {
 		return nil
@@ -920,17 +608,51 @@ func runWithResolver(ctx context.Context, args []string, stdin io.ReadCloser, st
 func runSession(ctx context.Context, args []string, stdin io.ReadCloser, stdout, stderr io.Writer,
 	lookupAddr func(context.Context, string) ([]string, error), interrupts *interruptHandler,
 ) (int, error) {
-	o, err := parseOptions(args, stderr)
-	if errors.Is(err, flag.ErrHelp) {
-		return 0, nil
+	prog := "winrm"
+	if len(os.Args) > 0 {
+		prog = os.Args[0]
 	}
-	if err != nil {
-		var operation *operationError
-		if errors.As(err, &operation) && operation.operation == "write help" {
-			return exitCodeGeneral, err
+	o := defaultOptions()
+	b := &flagBindings{explicitKeys: make(map[string]bool)}
+	defaultShell := defaultShellForProgram(prog)
+	exitCode := 0
+	runCalled := false
+	var runErr error
+	cmd := newRootCommand(prog, &o, b, func(c *cobra.Command, positional []string) error {
+		runCalled = true
+		resolved, err := resolveCommandOptions(c.Flags(), positional, o, b, defaultShell)
+		if err != nil {
+			exitCode = exitCodeUsage
+			runErr = withOperation("parse options", "Invalid command-line options. Run winrm --help for usage.", err)
+			return runErr
 		}
-		return exitCodeUsage, withOperation("parse options", "Invalid command-line options. Run winrm -help for usage.", err)
+		exitCode, runErr = executeOptions(c.Context(), resolved, stdin, c.OutOrStdout(), c.ErrOrStderr(), lookupAddr, interrupts)
+		return runErr
+	})
+	cmd.SetIn(stdin)
+	cmd.SetOut(stdout)
+	cmd.SetErr(stderr)
+	cmd.SetArgs(normalizeLegacyFlags(args, cmd.Flags()))
+	if err := cmd.ExecuteContext(ctx); err != nil {
+		if !runCalled {
+			return exitCodeUsage, withOperation("parse options", "Invalid command-line options. Run winrm --help for usage.", err)
+		}
+		return exitCode, runErr
 	}
+	if b.helpShown && b.helpWriteErr != nil {
+		return exitCodeGeneral, withOperation("write help", "Could not display help. Check the stderr output destination.", b.helpWriteErr)
+	}
+	return exitCode, nil
+}
+
+func executeOptions(
+	ctx context.Context,
+	o options,
+	stdin io.ReadCloser,
+	stdout, stderr io.Writer,
+	lookupAddr func(context.Context, string) ([]string, error),
+	interrupts *interruptHandler,
+) (int, error) {
 	if o.showVersion {
 		_, _ = fmt.Fprintf(stdout, "winrm version %s\n", version)
 		return 0, nil

@@ -199,13 +199,13 @@ func (s *controlMasterServer) stop() {
 		closeCancel()
 		s.cancel()
 		_ = s.listener.Close()
-		_ = os.Remove(s.socketPath) //nolint:gosec // Socket path is explicitly configured by the local user via ControlPath.
+		_ = os.Remove(s.socketPath)
 	})
 }
 
 func (s *controlMasterServer) wait() {
 	s.wg.Wait()
-	_ = os.Remove(s.socketPath) //nolint:gosec // Socket path is explicitly configured by the local user via ControlPath.
+	_ = os.Remove(s.socketPath)
 }
 
 func (s *controlMasterServer) armIdleTimer() {
