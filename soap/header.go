@@ -166,19 +166,19 @@ func (sh *SoapHeader) Build() *SoapMessage {
 	return sh.message
 }
 
-func (sh *SoapHeader) createElement(parent *dom.Element, name string, ns dom.Namespace) (element *dom.Element) {
-	element = dom.CreateElement(name)
+func (sh *SoapHeader) createElement(parent *dom.Element, name string, ns dom.Namespace) *dom.Element {
+	element := dom.CreateElement(name)
 	parent.AddChild(element)
 	ns.SetTo(element)
-	return
+	return element
 }
 
-func (sh *SoapHeader) createMUElement(parent *dom.Element, name string, ns dom.Namespace, mustUnderstand bool) (element *dom.Element) {
-	element = sh.createElement(parent, name, ns)
+func (sh *SoapHeader) createMUElement(parent *dom.Element, name string, ns dom.Namespace, mustUnderstand bool) *dom.Element {
+	element := sh.createElement(parent, name, ns)
 	value := "false"
 	if mustUnderstand {
 		value = "true"
 	}
 	element.SetAttr("mustUnderstand", value)
-	return
+	return element
 }

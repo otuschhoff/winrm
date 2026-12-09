@@ -31,12 +31,16 @@ type Endpoint struct {
 	Timeout time.Duration
 }
 
+const (
+	schemeHTTP             = "http"
+	schemeHTTPS            = "https"
+	defaultEndpointTimeout = 60 * time.Second
+)
+
 func (ep *Endpoint) url() string {
-	var scheme string
+	scheme := schemeHTTP
 	if ep.HTTPS {
-		scheme = "https"
-	} else {
-		scheme = "http"
+		scheme = schemeHTTPS
 	}
 
 	u := &url.URL{
@@ -46,7 +50,6 @@ func (ep *Endpoint) url() string {
 	}
 
 	return u.String()
-
 }
 
 // NewEndpoint returns new pointer to struct Endpoint, with a default 60s response header timeout
@@ -65,7 +68,7 @@ func NewEndpoint(host string, port int, https bool, insecure bool, caCert, cert,
 		endpoint.Timeout = timeout
 	} else {
 		// assign default 60sec timeout
-		endpoint.Timeout = 60 * time.Second
+		endpoint.Timeout = defaultEndpointTimeout
 	}
 
 	return endpoint

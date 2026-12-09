@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -59,8 +61,9 @@ func formatCLIError(err error) string {
 
 func errorParts(err error) []error {
 	if joined, ok := err.(interface{ Unwrap() []error }); ok {
-		var parts []error
-		for _, cause := range joined.Unwrap() {
+		causes := joined.Unwrap()
+		parts := make([]error, 0, len(causes))
+		for _, cause := range causes {
 			parts = append(parts, errorParts(cause)...)
 		}
 		return parts
@@ -84,7 +87,7 @@ func summarizeCLIError(err error) string {
 		if operation.operation == "parse options" {
 			return "Invalid command-line options. " + operation.err.Error() + " Run winrm -help for usage."
 		}
-		if operation.operation == "resolve target hostname" {
+		if operation.operation == "resolve target hostname" || operation.operation == "load Kerberos configuration" {
 			return operation.hint
 		}
 		if summary := knownErrorSummary(operation.err); summary != "" {
@@ -103,8 +106,9 @@ func knownErrorSummary(err error) string {
 		return summarizeCLIError(operation)
 	}
 	if joined, ok := err.(interface{ Unwrap() []error }); ok {
-		var summaries []string
-		for _, cause := range joined.Unwrap() {
+		causes := joined.Unwrap()
+		summaries := make([]string, 0, len(causes))
+		for _, cause := range causes {
 			summaries = append(summaries, summarizeCLIError(cause))
 		}
 		return strings.Join(summaries, " ")
@@ -113,59 +117,65 @@ func knownErrorSummary(err error) string {
 		return summary
 	}
 	if kerberos, ok := errors.AsType[*winrm.KerberosError](err); ok {
-		var fault *winrm.SOAPFaultError
-		if kerberos.Stage == "soap" && errors.As(kerberos.Err, &fault) && isAccessDenied(fault) {
-			return "authorization failed: authentication succeeded, but Windows denied WinRM access (ERROR_ACCESS_DENIED, code 5). Ask an administrator to check WinRM permissions."
-		}
-		if kerberos.Stage == "negotiate" {
-			if message := kerberosAuthenticationMessage(kerberos.Err); message != "" {
-				return message
-			}
-		}
-		if errors.As(kerberos.Err, &fault) {
-			return soapFaultSummary(fault)
-		}
-		if summary := httpStatusSummary(kerberos.StatusCode); summary != "" {
-			return summary
-		}
-		switch kerberos.Stage {
-		case "config":
-			return "Kerberos configuration could not be used. Check the realm, krb5.conf, and credential cache."
-		case "negotiate":
-			return "Kerberos authentication could not be completed. Check the realm, KDC connectivity, and server SPN; this does not necessarily mean the password is wrong."
-		case "wrap", "unwrap":
-			return "Secure WinRM message processing failed. Check Kerberos interoperability and server logs; do not disable message protection as a workaround."
-		case "http":
-			return "The WinRM request failed. Check connectivity and the server listener; see Details for the transport error."
-		case "close":
-			return "Kerberos connection cleanup failed. Remote resources may need administrator attention."
-		default:
-			return "The Kerberos session failed. See Details for the failing stage."
-		}
+		return kerberosErrorSummary(kerberos)
 	}
-	var fault *winrm.SOAPFaultError
-	if errors.As(err, &fault) {
+	if fault, ok := errors.AsType[*winrm.SOAPFaultError](err); ok {
 		return soapFaultSummary(fault)
 	}
 	var status interface{ HTTPStatusCode() int }
 	if errors.As(err, &status) {
-		if status.HTTPStatusCode() == 200 {
+		if status.HTTPStatusCode() == http.StatusOK {
 			return "The server did not return a valid WinRM SOAP response. Check the destination, port, and any proxy in between."
 		}
 		return httpStatusSummary(status.HTTPStatusCode())
 	}
-	var remoteExit *remoteExitError
-	if errors.As(err, &remoteExit) {
+	if remoteExit, ok := errors.AsType[*remoteExitError](err); ok {
 		return fmt.Sprintf("The remote process exited with status %d. Check its output above; this is not a connection failure.", remoteExit.code)
 	}
-	if wrapped, ok := err.(interface{ Unwrap() error }); ok {
-		if cause := wrapped.Unwrap(); cause != nil && strings.HasSuffix(err.Error(), cause.Error()) {
-			if summary := knownErrorSummary(cause); summary != "" {
-				return summary
-			}
+	return unwrappedErrorSummary(err)
+}
+
+func kerberosErrorSummary(kerberos *winrm.KerberosError) string {
+	if fault, ok := errors.AsType[*winrm.SOAPFaultError](kerberos.Err); ok {
+		if kerberos.Stage == "soap" && isAccessDenied(fault) {
+			return "authorization failed: authentication succeeded, but Windows denied WinRM access (ERROR_ACCESS_DENIED, code 5). Ask an administrator to check WinRM permissions."
+		}
+		return soapFaultSummary(fault)
+	}
+	if kerberos.Stage == "negotiate" {
+		if message := kerberosAuthenticationMessage(kerberos.Err); message != "" {
+			return message
 		}
 	}
-	return ""
+	if summary := httpStatusSummary(kerberos.StatusCode); summary != "" {
+		return summary
+	}
+	switch kerberos.Stage {
+	case "config":
+		return "Kerberos configuration could not be used. Check the realm, krb5.conf, and credential cache."
+	case "negotiate":
+		return "Kerberos authentication could not be completed. Check the realm, KDC connectivity, and server SPN; this does not necessarily mean the password is wrong."
+	case "wrap", "unwrap":
+		return "Secure WinRM message processing failed. Check Kerberos interoperability and server logs; do not disable message protection as a workaround."
+	case "http":
+		return "The WinRM request failed. Check connectivity and the server listener; see Details for the transport error."
+	case "close":
+		return "Kerberos connection cleanup failed. Remote resources may need administrator attention."
+	default:
+		return "The Kerberos session failed. See Details for the failing stage."
+	}
+}
+
+func unwrappedErrorSummary(err error) string {
+	wrapped, ok := err.(interface{ Unwrap() error })
+	if !ok {
+		return ""
+	}
+	cause := wrapped.Unwrap()
+	if cause == nil || !strings.HasSuffix(err.Error(), cause.Error()) {
+		return ""
+	}
+	return knownErrorSummary(cause)
 }
 
 func systemErrorSummary(err error) string {
@@ -177,8 +187,7 @@ func systemErrorSummary(err error) string {
 	case errors.Is(err, context.Canceled):
 		return "The operation was canceled. The client is stopping the affected operation."
 	}
-	var dns *net.DNSError
-	if errors.As(err, &dns) {
+	if dns, ok := errors.AsType[*net.DNSError](err); ok {
 		if dns.IsTimeout {
 			return fmt.Sprintf("The DNS lookup for %q timed out. Check DNS connectivity and configuration.", dns.Name)
 		}
@@ -198,8 +207,7 @@ func systemErrorSummary(err error) string {
 	case errors.As(err, &tlsHeader):
 		return "The server did not speak TLS. Check -https and -p against the configured WinRM listener."
 	}
-	var file *os.PathError
-	if errors.As(err, &file) {
+	if file, ok := errors.AsType[*os.PathError](err); ok {
 		switch {
 		case errors.Is(err, os.ErrNotExist):
 			return fmt.Sprintf("The file %q was not found. Check the supplied file path.", file.Path)
@@ -236,13 +244,13 @@ func soapFaultSummary(fault *winrm.SOAPFaultError) string {
 
 func httpStatusSummary(status int) string {
 	switch status {
-	case 0, 200:
+	case 0, http.StatusOK:
 		return ""
-	case 401:
+	case http.StatusUnauthorized:
 		return "The server rejected authentication (HTTP 401). Check credentials and the authentication methods enabled on the WinRM listener."
-	case 403:
+	case http.StatusForbidden:
 		return "The server refused the request (HTTP 403). Check access policies and any proxy restrictions."
-	case 404:
+	case http.StatusNotFound:
 		return "The WinRM endpoint was not found (HTTP 404). Check the destination, -p, and listener configuration."
 	default:
 		return fmt.Sprintf("The server returned HTTP %d. Check Details and server or proxy logs; the status alone does not identify an authentication failure.", status)
@@ -302,7 +310,7 @@ func kerberosAuthenticationMessage(err error) string {
 			{errorcode.KRB_AP_ERR_SKEW, "KRB_AP_ERR_SKEW"},
 			{errorcode.KRB_AP_ERR_TKT_EXPIRED, "KRB_AP_ERR_TKT_EXPIRED"},
 		} {
-			if match[1] == fmt.Sprint(candidate.code) && match[2] == candidate.name {
+			if match[1] == strconv.Itoa(int(candidate.code)) && match[2] == candidate.name {
 				code = candidate.code
 				break
 			}

@@ -12,9 +12,12 @@ type Parameters struct {
 	Dial               func(network, addr string) (net.Conn, error)
 }
 
+// defaultEnvelopeSize is the WS-Man default MaxEnvelopeSizekb (150 KiB).
+const defaultEnvelopeSize = 153600
+
 // DefaultParameters return constant config
 // of type Parameters
-var DefaultParameters = NewParameters("PT60S", "en-US", 153600)
+var DefaultParameters = NewParameters("PT60S", "en-US", defaultEnvelopeSize)
 
 // NewParameters return new struct of type Parameters
 // this struct makes the configuration for the request, size message, etc.

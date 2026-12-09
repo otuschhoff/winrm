@@ -11,11 +11,15 @@ import (
 )
 
 const (
-	kerberosEncryptedProtocol = "application/HTTP-SPNEGO-session-encrypted"
-	kerberosMultipartBoundary = "Encrypted Boundary"
-	kerberosSOAPContentType   = "application/soap+xml;charset=UTF-8"
-	kerberosMaxWrapOverhead   = 256
-	kerberosMaxMetadataSize   = 4096
+	kerberosEncryptedProtocol      = "application/HTTP-SPNEGO-session-encrypted"
+	kerberosMultipartBoundary      = "Encrypted Boundary"
+	kerberosSOAPContentType        = soapXMLContentType
+	kerberosMaxWrapOverhead        = 256
+	kerberosMaxMetadataSize        = 4096
+	kerberosGSSLengthPrefixSize    = 4
+	kerberosMinEncryptedStreamSize = kerberosGSSLengthPrefixSize + 1
+	kerberosStreamMarkerHeader     = "Content-Type: application/octet-stream\r\n"
+	kerberosMultipartStreamMarker  = "\t" + kerberosStreamMarkerHeader
 )
 
 type kerberosMessageFramer struct {
@@ -78,40 +82,21 @@ func (framer *kerberosMessageFramer) open(contentType string, body []byte, prote
 	if protector == nil {
 		return nil, errors.New("Kerberos message protector is required")
 	}
-	mediaType, parameters, err := mime.ParseMediaType(contentType)
+	boundary, err := validateKerberosOpenHeader(contentType, len(body), framer.maxPlaintextSize)
 	if err != nil {
-		return nil, fmt.Errorf("parse Kerberos response content type: %w", err)
-	}
-	if !strings.EqualFold(mediaType, "multipart/encrypted") {
-		return nil, fmt.Errorf("unexpected Kerberos response media type %q", mediaType)
-	}
-	if !strings.EqualFold(parameters["protocol"], kerberosEncryptedProtocol) {
-		return nil, fmt.Errorf("unexpected Kerberos response protocol %q", parameters["protocol"])
-	}
-	boundary := parameters["boundary"]
-	if boundary == "" {
-		return nil, errors.New("Kerberos response boundary is missing")
-	}
-	if !validKerberosBoundary(boundary) {
-		return nil, errors.New("Kerberos response boundary is invalid")
-	}
-	if len(body) > framer.maxPlaintextSize+kerberosMaxWrapOverhead+kerberosMaxMetadataSize {
-		return nil, fmt.Errorf("Kerberos response length %d exceeds configured limit", len(body))
+		return nil, err
 	}
 
 	marker := []byte("--" + boundary)
-	metadataEnd := bytes.Index(body, append(append([]byte(nil), marker...), []byte("\r\n\tContent-Type: application/octet-stream\r\n")...))
-	if metadataEnd < 0 || metadataEnd > kerberosMaxMetadataSize {
+	streamDelimiter := append(append([]byte(nil), marker...), []byte("\r\n"+kerberosMultipartStreamMarker)...)
+	metadata, encryptedStream, hasClosingBoundary, found := splitKerberosEncryptedBody(body, streamDelimiter, boundary)
+	if !found || len(metadata) > kerberosMaxMetadataSize {
 		return nil, errors.New("invalid Kerberos multipart metadata")
 	}
-	metadata := body[:metadataEnd]
-	payloadStart := metadataEnd + len(marker) + len("\r\n\tContent-Type: application/octet-stream\r\n")
-	terminalBoundary := append(append([]byte(nil), marker...), []byte("--\r\n")...)
-	if !bytes.HasSuffix(body[payloadStart:], terminalBoundary) {
+	if !hasClosingBoundary {
 		return nil, errors.New("Kerberos multipart terminal boundary is missing")
 	}
-	encryptedStream := body[payloadStart : len(body)-len(terminalBoundary)]
-	if len(encryptedStream) < 5 {
+	if len(encryptedStream) < kerberosMinEncryptedStreamSize {
 		return nil, errors.New("Kerberos encrypted stream is truncated")
 	}
 
@@ -119,15 +104,15 @@ func (framer *kerberosMessageFramer) open(contentType string, body []byte, prote
 	if err != nil {
 		return nil, err
 	}
-	headerLength := uint64(binary.LittleEndian.Uint32(encryptedStream[:4]))
+	headerLength := uint64(binary.LittleEndian.Uint32(encryptedStream[:kerberosGSSLengthPrefixSize]))
 	if headerLength == 0 || headerLength > kerberosMaxWrapOverhead {
 		return nil, fmt.Errorf("Kerberos security header length %d is invalid", headerLength)
 	}
-	headerEnd := uint64(4) + headerLength
+	headerEnd := uint64(kerberosGSSLengthPrefixSize) + headerLength
 	if headerEnd > uint64(len(encryptedStream)) {
 		return nil, errors.New("Kerberos encrypted stream is truncated")
 	}
-	message, err := protector.unwrap(encryptedStream[4:headerEnd], encryptedStream[headerEnd:])
+	message, err := protector.unwrap(encryptedStream[kerberosGSSLengthPrefixSize:headerEnd], encryptedStream[headerEnd:])
 	if err != nil {
 		return nil, err
 	}
@@ -135,6 +120,45 @@ func (framer *kerberosMessageFramer) open(contentType string, body []byte, prote
 		return nil, fmt.Errorf("Kerberos plaintext length %d does not match declared length %d", len(message), expectedLength)
 	}
 	return message, nil
+}
+
+func validateKerberosOpenHeader(contentType string, bodyLen, maxPlaintextSize int) (string, error) {
+	mediaType, parameters, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		return "", fmt.Errorf("parse Kerberos response content type: %w", err)
+	}
+	if !strings.EqualFold(mediaType, "multipart/encrypted") {
+		return "", fmt.Errorf("unexpected Kerberos response media type %q", mediaType)
+	}
+	if !strings.EqualFold(parameters["protocol"], kerberosEncryptedProtocol) {
+		return "", fmt.Errorf("unexpected Kerberos response protocol %q", parameters["protocol"])
+	}
+	boundary := parameters["boundary"]
+	if boundary == "" {
+		return "", errors.New("Kerberos response boundary is missing")
+	}
+	if !validKerberosBoundary(boundary) {
+		return "", errors.New("Kerberos response boundary is invalid")
+	}
+	if bodyLen > maxPlaintextSize+kerberosMaxWrapOverhead+kerberosMaxMetadataSize {
+		return "", fmt.Errorf("Kerberos response length %d exceeds configured limit", bodyLen)
+	}
+	return boundary, nil
+}
+
+func splitKerberosEncryptedBody(body, streamMarker []byte, boundary string) ([]byte, []byte, bool, bool) {
+	metadata, stream, found := bytes.Cut(body, streamMarker)
+	if !found {
+		return nil, nil, false, false
+	}
+	terminalBoundary := []byte("--" + boundary + "--\r\n")
+	if bytes.HasSuffix(stream, terminalBoundary) {
+		return metadata, stream[:len(stream)-len(terminalBoundary)], true, true
+	}
+	if end := bytes.LastIndex(stream, terminalBoundary); end >= 0 {
+		return metadata, stream[:end], true, true
+	}
+	return metadata, stream, false, true
 }
 
 func validKerberosBoundary(boundary string) bool {

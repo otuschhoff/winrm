@@ -92,7 +92,7 @@ func dumpDebugBody(id uint64, body []byte, unsafe bool) {
 	if unsafe {
 		formatter = formatDebugBodyUnsafe
 	}
-	for _, line := range strings.Split(formatter(body), "\n") {
+	for line := range strings.SplitSeq(formatter(body), "\n") {
 		fmt.Fprintf(os.Stderr, "[DEBUG][HTTP][%d] body: %s\n", id, line)
 	}
 }
@@ -107,13 +107,15 @@ func formatDebugBody(body []byte) string {
 	return fmt.Sprintf("<redacted bytes=%d>", len(body))
 }
 
+const debugHexEscapedExpansion = 4
+
 func formatDebugBodyUnsafe(body []byte) string {
 	if len(body) == 0 {
 		return "<empty>"
 	}
 
 	var formatted strings.Builder
-	formatted.Grow(len(body) * 4)
+	formatted.Grow(len(body) * debugHexEscapedExpansion)
 	const hexDigits = "0123456789ABCDEF"
 	for _, char := range body {
 		switch char {
@@ -148,26 +150,15 @@ func looksLikeEncryptedWinRMPayload(body []byte) bool {
 }
 
 func summarizeEncryptedWinRMPayload(body []byte) string {
-	marker := []byte("Content-Type: application/octet-stream\r\n")
-	index := bytes.Index(body, marker)
-	if index == -1 {
+	_, payload, hasClosingBoundary, found := splitKerberosEncryptedBody(body, []byte(kerberosStreamMarkerHeader), kerberosMultipartBoundary)
+	if !found {
 		return fmt.Sprintf("<encrypted-winrm-payload bytes=%d>", len(body))
 	}
-	payload := body[index+len(marker):]
-	terminalBoundary := []byte("--" + kerberosMultipartBoundary + "--\r\n")
-	hasClosingBoundary := false
-	if end := bytes.LastIndex(payload, terminalBoundary); end >= 0 {
-		hasClosingBoundary = true
-		payload = payload[:end]
-	}
-	if len(payload) < 4 {
+	if len(payload) < kerberosGSSLengthPrefixSize {
 		return "<encrypted-winrm-payload truncated>"
 	}
-	headerLength := int(binary.LittleEndian.Uint32(payload[:4]))
-	sealedLength := len(payload) - 4 - headerLength
-	if sealedLength < 0 {
-		sealedLength = 0
-	}
+	headerLength := int(binary.LittleEndian.Uint32(payload[:kerberosGSSLengthPrefixSize]))
+	sealedLength := max(0, len(payload)-kerberosGSSLengthPrefixSize-headerLength)
 	return fmt.Sprintf("<encrypted-winrm-payload header-bytes=%d sealed-bytes=%d total-bytes=%d closing-boundary=%t>", headerLength, sealedLength, len(payload), hasClosingBoundary)
 }
 

@@ -32,7 +32,7 @@ func newKerberosGSSAdapter(context kerberosGSSContext) (*kerberosGSSAdapter, err
 	return &kerberosGSSAdapter{context: context}, nil
 }
 
-func (adapter *kerberosGSSAdapter) wrap(message []byte) (header, payload []byte, err error) {
+func (adapter *kerberosGSSAdapter) wrap(message []byte) ([]byte, []byte, error) {
 	token, err := adapter.context.Wrap(message, true)
 	if err != nil {
 		return nil, nil, fmt.Errorf("wrap Kerberos message: %w", err)
@@ -54,9 +54,9 @@ func (adapter *kerberosGSSAdapter) wrap(message []byte) (header, payload []byte,
 	}
 	binary.BigEndian.PutUint16(token[6:8], uint16(rrc))
 	rotateKerberosRight(body, rrc)
-	header = append([]byte(nil), token[:kerberosGSSHeaderLength]...)
+	header := append([]byte(nil), token[:kerberosGSSHeaderLength]...)
 	header = append(header, body[:overhead-kerberosGSSHeaderLength]...)
-	payload = append([]byte(nil), body[overhead-kerberosGSSHeaderLength:]...)
+	payload := append([]byte(nil), body[overhead-kerberosGSSHeaderLength:]...)
 	return header, payload, nil
 }
 

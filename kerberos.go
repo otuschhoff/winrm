@@ -19,6 +19,14 @@ const (
 	KerberosEncryptionAlways = "always"
 	// KerberosEncryptionNever explicitly disables GSS message encryption.
 	KerberosEncryptionNever = "never"
+
+	kerberosStageConfig      = "config"
+	kerberosStageCredentials = "credentials"
+	kerberosStageNegotiate   = "negotiate"
+	kerberosStageWrap        = "wrap"
+	kerberosStageUnwrap      = "unwrap"
+	kerberosStageHTTP        = "http"
+	kerberosStageSOAP        = "soap"
 )
 
 // Settings holds all the information necessary to configure the provider
@@ -116,7 +124,7 @@ func (c *ClientKerberos) Post(clt *Client, request *soap.SoapMessage) (string, e
 // PostContext sends a Kerberos-authenticated request with cancellation support.
 func (c *ClientKerberos) PostContext(ctx context.Context, clt *Client, request *soap.SoapMessage) (string, error) {
 	if c.session == nil {
-		return "", &KerberosError{Stage: "config", Err: errors.New("Kerberos transport is not initialized")}
+		return "", &KerberosError{Stage: kerberosStageConfig, Err: errors.New("Kerberos transport is not initialized")}
 	}
 	return c.session.post(ctx, request.String(), clt.EnvelopeSize)
 }

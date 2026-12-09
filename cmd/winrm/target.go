@@ -35,19 +35,38 @@ func resolveTarget(ctx context.Context, o options, lookupAddr func(context.Conte
 	return o, withOperation("resolve target hostname", hint, fmt.Errorf("reverse lookup for %s returned no usable hostname", o.host))
 }
 
+const (
+	maxHostnameLength = 253
+	maxDNSLabelLength = 63
+)
+
 func validTargetHostname(name string) bool {
-	if name == "" || len(name) > 253 || net.ParseIP(name) != nil {
+	if name == "" || len(name) > maxHostnameLength || net.ParseIP(name) != nil {
 		return false
 	}
-	for _, label := range strings.Split(name, ".") {
-		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+	for label := range strings.SplitSeq(name, ".") {
+		if !validHostnameLabel(label) {
 			return false
-		}
-		for _, char := range label {
-			if !(char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9' || char == '-') {
-				return false
-			}
 		}
 	}
 	return true
+}
+
+func validHostnameLabel(label string) bool {
+	if label == "" || len(label) > maxDNSLabelLength || label[0] == '-' || label[len(label)-1] == '-' {
+		return false
+	}
+	for _, char := range label {
+		if !isHostnameLabelChar(char) {
+			return false
+		}
+	}
+	return true
+}
+
+func isHostnameLabelChar(char rune) bool {
+	return char >= 'a' && char <= 'z' ||
+		char >= 'A' && char <= 'Z' ||
+		char >= '0' && char <= '9' ||
+		char == '-'
 }

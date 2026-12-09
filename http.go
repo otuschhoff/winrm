@@ -17,7 +17,13 @@ import (
 	"github.com/otuschhoff/winrm/soap"
 )
 
-var soapXML = "application/soap+xml"
+const (
+	soapXML              = "application/soap+xml"
+	soapXMLContentType   = soapXML + ";charset=UTF-8"
+	defaultDialTimeout   = 30 * time.Second
+	defaultKeepAlive     = 30 * time.Second
+	httpMutualAuthHeader = "http://schemas.dmtf.org/wbem/wsman/1/wsman/secprofile/https/mutual"
+)
 
 type httpResponseError struct {
 	statusCode int
@@ -44,13 +50,21 @@ func (e *httpContentTypeError) Error() string {
 
 func (e *httpContentTypeError) HTTPStatusCode() int { return e.statusCode }
 
-func readSOAPResponse(response *http.Response, maxBodySize int) (result string, err error) {
+func readSOAPResponse(response *http.Response, maxBodySize int) (string, error) {
 	if response == nil || response.Body == nil {
 		return "", errors.New("HTTP response body is missing")
 	}
-	defer func() {
-		err = errors.Join(err, response.Body.Close())
-	}()
+	body, err := readSOAPResponseBody(response, maxBodySize)
+	if closeErr := response.Body.Close(); closeErr != nil {
+		return body, errors.Join(err, closeErr)
+	}
+	if err != nil {
+		return "", err
+	}
+	return body, nil
+}
+
+func readSOAPResponseBody(response *http.Response, maxBodySize int) (string, error) {
 	if maxBodySize <= 0 {
 		return "", errors.New("positive envelope size is required")
 	}
@@ -97,62 +111,70 @@ type clientRequest struct {
 	timeout   time.Duration
 }
 
-func (c *clientRequest) Transport(endpoint *Endpoint) error {
+func buildHTTPTransport(
+	endpoint *Endpoint,
+	dial func(network, addr string) (net.Conn, error),
+	proxyfunc func(req *http.Request) (*url.URL, error),
+	configureTLS func(*tls.Config),
+) (*http.Transport, error) {
 	dialer := &net.Dialer{
-		Timeout:   30 * time.Second,
-		KeepAlive: 30 * time.Second,
+		Timeout:   defaultDialTimeout,
+		KeepAlive: defaultKeepAlive,
 	}
 
-	proxyfunc := http.ProxyFromEnvironment
-	if c.proxyfunc != nil {
-		proxyfunc = c.proxyfunc
+	if proxyfunc == nil {
+		proxyfunc = http.ProxyFromEnvironment
 	}
 
 	//nolint:gosec // InsecureSkipVerify is explicitly controlled by caller endpoint configuration.
-	transport := &http.Transport{
-		Proxy: proxyfunc,
-		TLSClientConfig: &tls.Config{
-			InsecureSkipVerify: endpoint.Insecure,
-			ServerName:         endpoint.TLSServerName,
-		},
-		DialContext:           dialer.DialContext,
-		ResponseHeaderTimeout: endpoint.Timeout,
+	tlsConfig := &tls.Config{
+		InsecureSkipVerify: endpoint.Insecure,
+		ServerName:         endpoint.TLSServerName,
 	}
-	if c.dial != nil {
-		transport.DialContext = nil
-		transport.Dial = c.dial
+	if configureTLS != nil {
+		configureTLS(tlsConfig)
 	}
-
 	if len(endpoint.CACert) > 0 {
 		certPool, err := readCACerts(endpoint.CACert)
 		if err != nil {
-			return err
+			return nil, err
 		}
-
-		transport.TLSClientConfig.RootCAs = certPool
+		tlsConfig.RootCAs = certPool
 	}
 
-	c.transport = transport
-	c.timeout = endpoint.Timeout
+	transport := &http.Transport{
+		Proxy:                 proxyfunc,
+		TLSClientConfig:       tlsConfig,
+		DialContext:           dialer.DialContext,
+		ResponseHeaderTimeout: endpoint.Timeout,
+	}
+	if dial != nil {
+		transport.DialContext = nil
+		transport.Dial = dial
+	}
 
-	return nil
+	return transport, nil
 }
 
-// Post make post to the winrm soap service
-func (c clientRequest) Post(client *Client, request *soap.SoapMessage) (string, error) {
-	return c.PostContext(context.Background(), client, request)
-}
+func postSOAPContext(
+	ctx context.Context,
+	transport http.RoundTripper,
+	timeout time.Duration,
+	client *Client,
+	request *soap.SoapMessage,
+	applyAuth func(*http.Request),
+) (string, error) {
+	httpClient := &http.Client{Transport: transport, Timeout: timeout}
 
-// PostContext makes a POST request using the caller's cancellation and deadline.
-func (c clientRequest) PostContext(ctx context.Context, client *Client, request *soap.SoapMessage) (string, error) {
-	httpClient := &http.Client{Transport: c.transport, Timeout: c.timeout}
-
-	req, err := http.NewRequestWithContext(ctx, "POST", client.url, strings.NewReader(request.String()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, client.url, strings.NewReader(request.String()))
 	if err != nil {
 		return "", fmt.Errorf("impossible to create http request %w", err)
 	}
-	req.Header.Set("Content-Type", soapXML+";charset=UTF-8")
-	req.SetBasicAuth(client.username, client.password)
+	req.Header.Set("Content-Type", soapXMLContentType)
+	if applyAuth != nil {
+		applyAuth(req)
+	}
+
 	resp, err := httpClient.Do(req)
 	debugHTTPRoundTrip(req, resp, err)
 	if err != nil {
@@ -172,11 +194,37 @@ func (c clientRequest) PostContext(ctx context.Context, client *Client, request 
 	return body, nil
 }
 
-// Close releases idle connections owned by the built-in HTTP transport.
-func (c *clientRequest) Close() error {
-	if closer, ok := c.transport.(interface{ CloseIdleConnections() }); ok {
+func closeIdleTransport(transport http.RoundTripper) {
+	if closer, ok := transport.(interface{ CloseIdleConnections() }); ok {
 		closer.CloseIdleConnections()
 	}
+}
+
+func (c *clientRequest) Transport(endpoint *Endpoint) error {
+	transport, err := buildHTTPTransport(endpoint, c.dial, c.proxyfunc, nil)
+	if err != nil {
+		return err
+	}
+	c.transport = transport
+	c.timeout = endpoint.Timeout
+	return nil
+}
+
+// Post make post to the winrm soap service
+func (c clientRequest) Post(client *Client, request *soap.SoapMessage) (string, error) {
+	return c.PostContext(context.Background(), client, request)
+}
+
+// PostContext makes a POST request using the caller's cancellation and deadline.
+func (c clientRequest) PostContext(ctx context.Context, client *Client, request *soap.SoapMessage) (string, error) {
+	return postSOAPContext(ctx, c.transport, c.timeout, client, request, func(req *http.Request) {
+		req.SetBasicAuth(client.username, client.password)
+	})
+}
+
+// Close releases idle connections owned by the built-in HTTP transport.
+func (c *clientRequest) Close() error {
+	closeIdleTransport(c.transport)
 	return nil
 }
 

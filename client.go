@@ -180,6 +180,25 @@ func (c *Client) Close() error {
 func (c *Client) closeResources() error {
 	cleanupContext, cancel := context.WithTimeout(context.Background(), commandCleanupTimeout)
 	defer cancel()
+
+	operationsDone := c.cancelActiveOperations()
+	cleanupErr, operationsTimedOut := waitOperationsForClose(cleanupContext, operationsDone)
+	commands, shells := c.snapshotActiveResources(operationsTimedOut)
+
+	cleanupErr = errors.Join(cleanupErr, waitCommandsForClose(cleanupContext, commands))
+	for _, shell := range shells {
+		cleanupErr = errors.Join(cleanupErr, shell.CloseWithContext(cleanupContext))
+	}
+	if transport, ok := c.http.(closeTransporter); ok {
+		cleanupErr = errors.Join(cleanupErr, transport.Close())
+	}
+	c.lifecycleMu.Lock()
+	c.lifecycleState = clientClosed
+	c.lifecycleMu.Unlock()
+	return cleanupErr
+}
+
+func (c *Client) cancelActiveOperations() chan struct{} {
 	c.lifecycleMu.Lock()
 	c.lifecycleState = clientClosing
 	operationCancels := make([]context.CancelFunc, 0, len(c.operationCancels))
@@ -191,19 +210,24 @@ func (c *Client) closeResources() error {
 	for _, operationCancel := range operationCancels {
 		operationCancel()
 	}
+	return operationsDone
+}
 
-	var cleanupErr error
-	operationsTimedOut := false
-	if operationsDone != nil {
-		select {
-		case <-operationsDone:
-		case <-cleanupContext.Done():
-			cleanupErr = fmt.Errorf("close client operations: %w", cleanupContext.Err())
-			operationsTimedOut = true
-		}
+func waitOperationsForClose(cleanupContext context.Context, operationsDone chan struct{}) (error, bool) {
+	if operationsDone == nil {
+		return nil, false
 	}
+	select {
+	case <-operationsDone:
+		return nil, false
+	case <-cleanupContext.Done():
+		return fmt.Errorf("close client operations: %w", cleanupContext.Err()), true
+	}
+}
 
+func (c *Client) snapshotActiveResources(operationsTimedOut bool) ([]*Command, []*Shell) {
 	c.lifecycleMu.Lock()
+	defer c.lifecycleMu.Unlock()
 	if operationsTimedOut {
 		c.lifecycleState = clientClosed
 	}
@@ -215,33 +239,22 @@ func (c *Client) closeResources() error {
 	for shell := range c.activeShells {
 		shells = append(shells, shell)
 	}
-	c.lifecycleMu.Unlock()
+	return commands, shells
+}
 
+func waitCommandsForClose(cleanupContext context.Context, commands []*Command) error {
 	for _, command := range commands {
 		command.cancelFn()
 	}
+	var cleanupErr error
 	for _, command := range commands {
-		waitTimedOut := false
 		select {
 		case <-command.done:
+			cleanupErr = errors.Join(cleanupErr, command.signalErr)
 		case <-cleanupContext.Done():
-			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("close client commands: %w", cleanupContext.Err()))
-			waitTimedOut = true
+			return errors.Join(cleanupErr, fmt.Errorf("close client commands: %w", cleanupContext.Err()))
 		}
-		if waitTimedOut {
-			break
-		}
-		cleanupErr = errors.Join(cleanupErr, command.signalErr)
 	}
-	for _, shell := range shells {
-		cleanupErr = errors.Join(cleanupErr, shell.CloseWithContext(cleanupContext))
-	}
-	if transport, ok := c.http.(closeTransporter); ok {
-		cleanupErr = errors.Join(cleanupErr, transport.Close())
-	}
-	c.lifecycleMu.Lock()
-	c.lifecycleState = clientClosed
-	c.lifecycleMu.Unlock()
 	return cleanupErr
 }
 
@@ -404,6 +417,8 @@ func (c *Client) RunWithInput(command string, stdout, stderr io.Writer, stdin io
 // performance reasons to buffer it.
 // A stdin reader that can block indefinitely should implement io.Closer so cancellation can interrupt its Read.
 // If stdin is nil, this is equivalent to c.RunWithContext()
+const outputStreamCount = 2
+
 func (c *Client) RunWithContextWithInput(ctx context.Context, command string, stdout, stderr io.Writer, stdin io.Reader) (exitCode int, resultErr error) {
 	shell, err := c.CreateShellWithContext(ctx)
 	if err != nil {
@@ -417,13 +432,21 @@ func (c *Client) RunWithContextWithInput(ctx context.Context, command string, st
 		return 1, err
 	}
 
-	var outputWG sync.WaitGroup
-	outputWG.Add(2)
-	outputErrors := make(chan error, 2)
-	inputDone := make(chan error, 1)
-	inputFinished := false
-	var inputErr error
+	inputDone, inputErr, inputFinished := startCommandInput(ctx, cmd, stdin)
+	outputWG, outputErrors := startCommandOutputCopiers(cmd, stdout, stderr)
 
+	cmd.Wait()
+	if !inputFinished {
+		inputErr = drainCommandInput(stdin, inputDone)
+	}
+	outputErr := collectOutputErrors(outputWG, outputErrors)
+	commandCloseErr := cmd.Close()
+
+	return cmd.ExitCode(), errors.Join(cmd.Error(), inputErr, outputErr, commandCloseErr)
+}
+
+func startCommandInput(ctx context.Context, cmd *Command, stdin io.Reader) (<-chan error, error, bool) {
+	inputDone := make(chan error, 1)
 	go func() {
 		if stdin == nil {
 			inputDone <- nil
@@ -432,61 +455,68 @@ func (c *Client) RunWithContextWithInput(ctx context.Context, command string, st
 		_, copyErr := io.Copy(cmd.Stdin, stdin)
 		inputDone <- errors.Join(copyErr, cmd.Stdin.Close())
 	}()
-	if stdin != nil {
-		select {
-		case inputErr = <-inputDone:
-			inputFinished = true
-			if inputErr != nil {
-				cmd.cancelFn()
-				cmd.cleanupAfterCancellation(inputErr)
-			} else {
-				cmd.startOutput()
-			}
-		case <-ctx.Done():
-			if closer, ok := stdin.(io.Closer); ok {
-				_ = closer.Close()
-				inputErr = <-inputDone
-				inputFinished = true
-			}
-			cmd.cleanupAfterCancellation(ctx.Err())
-		}
+	if stdin == nil {
+		return inputDone, nil, false
 	}
-	go func() {
-		defer outputWG.Done()
-		_, err := io.Copy(stdout, cmd.Stdout)
-		if err != nil {
-			_ = cmd.Stdout.read.CloseWithError(err)
+	select {
+	case inputErr := <-inputDone:
+		if inputErr != nil {
 			cmd.cancelFn()
+			cmd.cleanupAfterCancellation(inputErr)
+		} else {
+			cmd.startOutput()
 		}
-		outputErrors <- err
-	}()
-	go func() {
-		defer outputWG.Done()
-		_, err := io.Copy(stderr, cmd.Stderr)
-		if err != nil {
-			_ = cmd.Stderr.read.CloseWithError(err)
-			cmd.cancelFn()
+		return inputDone, inputErr, true
+	case <-ctx.Done():
+		var inputErr error
+		finished := false
+		if closer, ok := stdin.(io.Closer); ok {
+			_ = closer.Close()
+			inputErr = <-inputDone
+			finished = true
 		}
-		outputErrors <- err
-	}()
+		cmd.cleanupAfterCancellation(ctx.Err())
+		return inputDone, inputErr, finished
+	}
+}
 
-	cmd.Wait()
-	if closer, ok := stdin.(io.Closer); ok && !inputFinished {
+func drainCommandInput(stdin io.Reader, inputDone <-chan error) error {
+	if closer, ok := stdin.(io.Closer); ok {
 		_ = closer.Close()
-		inputErr = <-inputDone
-	} else {
-		select {
-		case inputErr = <-inputDone:
-		default:
-		}
+		return <-inputDone
 	}
+	select {
+	case err := <-inputDone:
+		return err
+	default:
+		return nil
+	}
+}
+
+func startCommandOutputCopiers(cmd *Command, stdout, stderr io.Writer) (*sync.WaitGroup, chan error) {
+	var outputWG sync.WaitGroup
+	outputWG.Add(outputStreamCount)
+	outputErrors := make(chan error, outputStreamCount)
+	copyStream := func(dst io.Writer, src *commandReader) {
+		defer outputWG.Done()
+		_, err := io.Copy(dst, src)
+		if err != nil {
+			_ = src.read.CloseWithError(err)
+			cmd.cancelFn()
+		}
+		outputErrors <- err
+	}
+	go copyStream(stdout, cmd.Stdout)
+	go copyStream(stderr, cmd.Stderr)
+	return &outputWG, outputErrors
+}
+
+func collectOutputErrors(outputWG *sync.WaitGroup, outputErrors chan error) error {
 	outputWG.Wait()
 	close(outputErrors)
 	var outputErr error
 	for err := range outputErrors {
 		outputErr = errors.Join(outputErr, err)
 	}
-	commandCloseErr := cmd.Close()
-
-	return cmd.ExitCode(), errors.Join(cmd.Error(), inputErr, outputErr, commandCloseErr)
+	return outputErr
 }

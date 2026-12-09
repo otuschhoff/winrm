@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 
@@ -67,7 +68,7 @@ type kerberosSession struct {
 func newKerberosSession(owner *ClientKerberos, endpoint *Endpoint) (*kerberosSession, error) {
 	endpointURL, spn, requireEncryption, err := validateKerberosConfiguration(owner, endpoint)
 	if err != nil {
-		return nil, &KerberosError{Stage: "config", Err: err}
+		return nil, &KerberosError{Stage: kerberosStageConfig, Err: err}
 	}
 	var kerberosClient *client.Client
 	var sspiAuthenticator kerberosSSPIAuthenticator
@@ -77,7 +78,7 @@ func newKerberosSession(owner *ClientKerberos, endpoint *Endpoint) (*kerberosSes
 		kerberosClient, err = newKerberosCredentialClient(owner)
 	}
 	if err != nil {
-		return nil, &KerberosError{Stage: "credentials", Err: err}
+		return nil, &KerberosError{Stage: kerberosStageCredentials, Err: err}
 	}
 	if transport, ok := owner.transport.(*http.Transport); ok {
 		transport.MaxConnsPerHost = 1
@@ -108,9 +109,9 @@ func validateKerberosConfiguration(owner *ClientKerberos, endpoint *Endpoint) (s
 	if endpoint == nil || strings.TrimSpace(endpoint.Host) == "" || endpoint.Port < 1 || endpoint.Port > 65535 {
 		return "", "", false, errors.New("valid WinRM endpoint is required")
 	}
-	scheme := "http"
+	scheme := schemeHTTP
 	if endpoint.HTTPS {
-		scheme = "https"
+		scheme = schemeHTTPS
 	}
 	if owner.Hostname != "" && !strings.EqualFold(owner.Hostname, endpoint.Host) {
 		return "", "", false, fmt.Errorf("Kerberos hostname %q conflicts with endpoint host %q", owner.Hostname, endpoint.Host)
@@ -143,46 +144,51 @@ func newKerberosCredentialClient(owner *ClientKerberos) (*client.Client, error) 
 	}
 	enforceAESOnlyKerberosConfig(cfg)
 	if owner.KrbCCacheData != nil {
-		if err := validateAESOnlyCCache(owner.KrbCCacheData); err != nil {
-			return nil, fmt.Errorf("validate in-memory ccache: %w", err)
-		}
-		kerberosClient, err := client.NewFromCCache(owner.KrbCCacheData, cfg, client.DisablePAFXFAST(true))
-		if err != nil {
-			return nil, fmt.Errorf("create Kerberos client from in-memory ccache: %w", err)
-		}
-		return kerberosClient, nil
+		return newKerberosClientFromCCache(owner.KrbCCacheData, cfg, "in-memory ccache")
 	}
 	if owner.KrbCCache != "" {
-		encoded, readErr := os.ReadFile(owner.KrbCCache)
-		if readErr != nil {
-			return nil, fmt.Errorf("read ccache file %q: %w", owner.KrbCCache, readErr)
-		}
-		cache := new(credentials.CCache)
-		if unmarshalErr := cache.Unmarshal(encoded); unmarshalErr != nil {
-			return nil, fmt.Errorf("parse ccache file %q: %w", owner.KrbCCache, unmarshalErr)
-		}
-		if validateErr := validateAESOnlyCCache(cache); validateErr != nil {
-			return nil, fmt.Errorf("validate ccache file %q: %w", owner.KrbCCache, validateErr)
-		}
-		kerberosClient, clientErr := client.NewFromCCache(cache, cfg, client.DisablePAFXFAST(true))
-		if clientErr != nil {
-			return nil, fmt.Errorf("create Kerberos client from ccache: %w", clientErr)
-		}
-		return kerberosClient, nil
+		return newKerberosClientFromCCacheFile(owner.KrbCCache, cfg)
 	}
 	if owner.KrbKeytab != "" {
-		kt, err := keytab.Load(owner.KrbKeytab)
-		if err != nil {
-			return nil, fmt.Errorf("read keytab file %q: %w", owner.KrbKeytab, err)
-		}
-		kt.Entries = filterAESKeytabEntries(kt.Entries)
-		if len(kt.Entries) == 0 {
-			return nil, fmt.Errorf("keytab file %q contains no AES keys", owner.KrbKeytab)
-		}
-		return client.NewWithKeytab(owner.Username, owner.Realm, kt, cfg,
-			client.DisablePAFXFAST(true), client.AssumePreAuthentication(true)), nil
+		return newKerberosClientFromKeytab(owner, cfg)
 	}
 	return client.NewWithPassword(owner.Username, owner.Realm, owner.Password, cfg,
+		client.DisablePAFXFAST(true), client.AssumePreAuthentication(true)), nil
+}
+
+func newKerberosClientFromCCache(cache *credentials.CCache, cfg *config.Config, source string) (*client.Client, error) {
+	if err := validateAESOnlyCCache(cache); err != nil {
+		return nil, fmt.Errorf("validate %s: %w", source, err)
+	}
+	kerberosClient, err := client.NewFromCCache(cache, cfg, client.DisablePAFXFAST(true))
+	if err != nil {
+		return nil, fmt.Errorf("create Kerberos client from %s: %w", source, err)
+	}
+	return kerberosClient, nil
+}
+
+func newKerberosClientFromCCacheFile(path string, cfg *config.Config) (*client.Client, error) {
+	encoded, err := os.ReadFile(path) //nolint:gosec // Credential cache path is explicitly configured by caller.
+	if err != nil {
+		return nil, fmt.Errorf("read ccache file %q: %w", path, err)
+	}
+	cache := new(credentials.CCache)
+	if err := cache.Unmarshal(encoded); err != nil {
+		return nil, fmt.Errorf("parse ccache file %q: %w", path, err)
+	}
+	return newKerberosClientFromCCache(cache, cfg, fmt.Sprintf("ccache file %q", path))
+}
+
+func newKerberosClientFromKeytab(owner *ClientKerberos, cfg *config.Config) (*client.Client, error) {
+	kt, err := keytab.Load(owner.KrbKeytab)
+	if err != nil {
+		return nil, fmt.Errorf("read keytab file %q: %w", owner.KrbKeytab, err)
+	}
+	kt.Entries = filterAESKeytabEntries(kt.Entries)
+	if len(kt.Entries) == 0 {
+		return nil, fmt.Errorf("keytab file %q contains no AES keys", owner.KrbKeytab)
+	}
+	return client.NewWithKeytab(owner.Username, owner.Realm, kt, cfg,
 		client.DisablePAFXFAST(true), client.AssumePreAuthentication(true)), nil
 }
 
@@ -211,12 +217,7 @@ func enforceAESOnlyKerberosConfig(cfg *config.Config) {
 }
 
 func isAESKerberosEnctype(keyType int32) bool {
-	for _, allowed := range aesKerberosEnctypeIDs {
-		if keyType == allowed {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(aesKerberosEnctypeIDs, keyType)
 }
 
 func validateAESOnlyCCache(cache *credentials.CCache) error {
@@ -282,25 +283,37 @@ func (session *kerberosSession) release() {
 	session.gate <- struct{}{}
 }
 
-func (session *kerberosSession) postEncryptedLocked(ctx context.Context, message string, maxPlaintextSize int) (string, error) {
-	exchangeID := nextWinRMCaptureExchangeID()
-	framer, err := newKerberosMessageFramer(maxPlaintextSize)
+type kerberosHTTPExchangeResult struct {
+	request     *http.Request
+	statusCode  int
+	contentType string
+	headers     http.Header
+	body        []byte
+}
+
+func (session *kerberosSession) executeKerberosHTTPExchangeLocked(
+	ctx context.Context,
+	exchangeID uint64,
+	phase string,
+	contentType string,
+	requestBody []byte,
+	unencryptedPayload []byte,
+	unencryptedContentType string,
+	unencryptedHeaders http.Header,
+	responseLimit int,
+) (*kerberosHTTPExchangeResult, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, session.endpoint, bytes.NewReader(requestBody))
 	if err != nil {
-		return "", &KerberosError{Stage: "config", Err: err}
-	}
-	contentType, body, err := framer.seal([]byte(message), session.protector)
-	if err != nil {
-		session.invalidateLocked()
-		return "", &KerberosError{Stage: "wrap", Err: err}
-	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, session.endpoint, bytes.NewReader(body))
-	if err != nil {
-		return "", &KerberosError{Stage: "config", Err: err}
+		return nil, &KerberosError{Stage: kerberosStageConfig, Err: err}
 	}
 	request.Header.Set("Content-Type", contentType)
-	debugSOAPPayload("request", "encrypted", []byte(message))
-	emitWinRMCaptureRecord(exchangeID, "request", "encrypted", "unencrypted_payload", []byte(message), request, 0, kerberosSOAPContentType, nil)
-	emitWinRMCaptureRecord(exchangeID, "request", "encrypted", "final_packet", body, request, 0, contentType, request.Header)
+	debugSOAPPayload("request", phase, unencryptedPayload)
+	if unencryptedHeaders == nil && phase == "plaintext" {
+		unencryptedHeaders = request.Header
+	}
+	emitWinRMCaptureRecord(exchangeID, "request", phase, "unencrypted_payload", unencryptedPayload, request, 0, unencryptedContentType, unencryptedHeaders)
+	emitWinRMCaptureRecord(exchangeID, "request", phase, "final_packet", requestBody, request, 0, contentType, request.Header)
+
 	tracker := &kerberosConnectionTracker{expected: session.connection}
 	request = request.WithContext(httptrace.WithClientTrace(request.Context(), tracker.trace()))
 	response, err := session.httpClient.Do(request)
@@ -310,34 +323,68 @@ func (session *kerberosSession) postEncryptedLocked(ctx context.Context, message
 			_ = response.Body.Close()
 		}
 		session.invalidateLocked()
-		return "", &KerberosError{Stage: "http", Err: err}
+		return nil, &KerberosError{Stage: kerberosStageHTTP, Err: err}
 	}
-	responseLimit := maxPlaintextSize + kerberosMaxWrapOverhead + kerberosMaxMetadataSize
-	encryptedBody, readErr := readBoundedBody(response.Body, responseLimit)
-	debugHTTPResponseBody(encryptedBody, readErr)
-	emitWinRMCaptureRecord(exchangeID, "response", "encrypted", "final_packet", encryptedBody, request, response.StatusCode, response.Header.Get("Content-Type"), response.Header)
+
+	body, readErr := readBoundedBody(response.Body, responseLimit)
+	debugHTTPResponseBody(body, readErr)
+	emitWinRMCaptureRecord(exchangeID, "response", phase, "final_packet", body, request, response.StatusCode, response.Header.Get("Content-Type"), response.Header)
+
 	connection, changed := tracker.result()
 	if connection == nil || changed {
 		session.invalidateLocked()
-		return "", &KerberosError{Stage: "http", Err: errors.New("Kerberos HTTP connection changed; SOAP was not replayed")}
+		return nil, &KerberosError{Stage: kerberosStageHTTP, Err: errors.New("Kerberos HTTP connection changed; SOAP was not replayed")}
 	}
 	if readErr != nil {
 		session.invalidateLocked()
-		return "", &KerberosError{Stage: "http", StatusCode: response.StatusCode, Err: readErr}
+		return nil, &KerberosError{Stage: kerberosStageHTTP, StatusCode: response.StatusCode, Err: readErr}
 	}
-	plaintext, err := framer.open(response.Header.Get("Content-Type"), encryptedBody, session.protector)
+	return &kerberosHTTPExchangeResult{
+		request:     request,
+		statusCode:  response.StatusCode,
+		contentType: response.Header.Get("Content-Type"),
+		headers:     response.Header,
+		body:        body,
+	}, nil
+}
+
+func classifyKerberosSOAPStatus(statusCode int, payload string) error {
+	if statusCode == http.StatusOK {
+		return nil
+	}
+	if fault, faultErr := parseSOAPFaultResponse(payload); faultErr == nil {
+		return &KerberosError{Stage: kerberosStageSOAP, StatusCode: statusCode, Err: fault}
+	}
+	return &KerberosError{Stage: kerberosStageHTTP, StatusCode: statusCode, Err: errors.New("WinRM request failed")}
+}
+
+func (session *kerberosSession) postEncryptedLocked(ctx context.Context, message string, maxPlaintextSize int) (string, error) {
+	exchangeID := nextWinRMCaptureExchangeID()
+	framer, err := newKerberosMessageFramer(maxPlaintextSize)
+	if err != nil {
+		return "", &KerberosError{Stage: kerberosStageConfig, Err: err}
+	}
+	contentType, body, err := framer.seal([]byte(message), session.protector)
 	if err != nil {
 		session.invalidateLocked()
-		return "", &KerberosError{Stage: "unwrap", StatusCode: response.StatusCode, Err: err}
+		return "", &KerberosError{Stage: kerberosStageWrap, Err: err}
+	}
+	responseLimit := maxPlaintextSize + kerberosMaxWrapOverhead + kerberosMaxMetadataSize
+	result, err := session.executeKerberosHTTPExchangeLocked(
+		ctx, exchangeID, "encrypted", contentType, body, []byte(message), kerberosSOAPContentType, nil, responseLimit,
+	)
+	if err != nil {
+		return "", err
+	}
+	plaintext, err := framer.open(result.contentType, result.body, session.protector)
+	if err != nil {
+		session.invalidateLocked()
+		return "", &KerberosError{Stage: kerberosStageUnwrap, StatusCode: result.statusCode, Err: err}
 	}
 	debugSOAPPayload("response", "encrypted", plaintext)
-	emitWinRMCaptureRecord(exchangeID, "response", "encrypted", "unencrypted_payload", plaintext, request, response.StatusCode, kerberosSOAPContentType, response.Header)
-	if response.StatusCode != http.StatusOK {
-		fault, faultErr := parseSOAPFaultResponse(string(plaintext))
-		if faultErr == nil {
-			return "", &KerberosError{Stage: "soap", StatusCode: response.StatusCode, Err: fault}
-		}
-		return "", &KerberosError{Stage: "http", StatusCode: response.StatusCode, Err: errors.New("WinRM request failed")}
+	emitWinRMCaptureRecord(exchangeID, "response", "encrypted", "unencrypted_payload", plaintext, result.request, result.statusCode, kerberosSOAPContentType, result.headers)
+	if statusErr := classifyKerberosSOAPStatus(result.statusCode, string(plaintext)); statusErr != nil {
+		return "", statusErr
 	}
 	return string(plaintext), nil
 }
@@ -351,139 +398,130 @@ func (session *kerberosSession) establishLocked(ctx context.Context) error {
 	}
 	session.state = kerberosSessionNegotiating
 	if session.sspi != nil {
-		protector, connection, err := session.sspi.establish(ctx, session.httpClient, session.endpoint, session.spn)
-		if err != nil {
-			resetErr := session.sspi.reset()
-			session.state = kerberosSessionInvalid
-			return &KerberosError{Stage: "negotiate", Err: errors.Join(err, resetErr)}
-		}
-		if protector == nil || connection == nil {
-			resetErr := session.sspi.reset()
-			session.state = kerberosSessionInvalid
-			return &KerberosError{Stage: "negotiate", Err: errors.Join(errors.New("SSPI Kerberos authentication returned an incomplete context"), resetErr)}
-		}
-		session.protector = protector
-		session.connection = connection
-		session.state = kerberosSessionEstablished
-		return nil
+		return session.establishSSPILocked(ctx)
 	}
 	counting := &kerberosCountingRoundTripper{base: session.httpClient.Transport, remaining: kerberosMaxBootstrapExchanges}
 	clientCopy := *session.httpClient
 	clientCopy.Transport = counting
 	for counting.remaining > 0 {
-		exchangeID := nextWinRMCaptureExchangeID()
-		counting.resetAuthenticatedConnection()
-		request, err := http.NewRequestWithContext(ctx, http.MethodPost, session.endpoint, nil)
+		done, err := session.runBootstrapExchangeLocked(ctx, &clientCopy, counting)
 		if err != nil {
 			session.state = kerberosSessionInvalid
-			return &KerberosError{Stage: "config", Err: err}
+			return err
 		}
-		request.Header.Set("Content-Type", soapXML+";charset=UTF-8")
-		emitWinRMCaptureRecord(exchangeID, "request", "bootstrap", "unencrypted_payload", nil, request, 0, request.Header.Get("Content-Type"), request.Header)
-		emitWinRMCaptureRecord(exchangeID, "request", "bootstrap", "final_packet", nil, request, 0, request.Header.Get("Content-Type"), request.Header)
-		negotiator := session.newNegotiator(&clientCopy)
-		response, err := negotiator.Do(request)
-		debugHTTPRoundTrip(request, response, err)
-		if err != nil {
-			if response != nil {
-				emitWinRMCaptureRecord(exchangeID, "response", "bootstrap", "final_packet", nil, request, response.StatusCode, response.Header.Get("Content-Type"), response.Header)
-			}
-			if response != nil && response.Body != nil {
-				err = errors.Join(err, response.Body.Close())
-			}
-			session.state = kerberosSessionInvalid
-			return &KerberosError{Stage: "negotiate", Err: err}
+		if done {
+			return nil
 		}
-		bootstrapBody, bodyErr := readBoundedBody(response.Body, kerberosMaxBootstrapBody)
-		debugHTTPResponseBody(bootstrapBody, bodyErr)
-		emitWinRMCaptureRecord(exchangeID, "response", "bootstrap", "final_packet", bootstrapBody, request, response.StatusCode, response.Header.Get("Content-Type"), response.Header)
-		emitWinRMCaptureRecord(exchangeID, "response", "bootstrap", "unencrypted_payload", bootstrapBody, request, response.StatusCode, response.Header.Get("Content-Type"), response.Header)
-		if bodyErr != nil {
-			session.state = kerberosSessionInvalid
-			return &KerberosError{Stage: "http", StatusCode: response.StatusCode, Err: bodyErr}
-		}
-		connection, changed := counting.authenticatedConnection()
-		if changed {
-			continue
-		}
-		if response.StatusCode != http.StatusOK {
-			session.state = kerberosSessionInvalid
-			return &KerberosError{Stage: "http", StatusCode: response.StatusCode, Err: errors.New("Kerberos bootstrap did not return HTTP 200")}
-		}
-		context := negotiator.Context()
-		if context == nil {
-			session.state = kerberosSessionInvalid
-			return &KerberosError{Stage: "negotiate", StatusCode: response.StatusCode, Err: errors.New("HTTP 200 response did not complete mutual authentication")}
-		}
-		if connection == nil {
-			session.state = kerberosSessionInvalid
-			return &KerberosError{Stage: "negotiate", Err: errors.New("Kerberos bootstrap did not identify its HTTP connection")}
-		}
-		adapter, err := newKerberosGSSAdapter(context)
-		if err != nil {
-			session.state = kerberosSessionInvalid
-			return &KerberosError{Stage: "negotiate", Err: err}
-		}
-		session.protector = adapter
-		session.connection = connection
-		session.state = kerberosSessionEstablished
-		return nil
 	}
 	session.state = kerberosSessionInvalid
-	return &KerberosError{Stage: "negotiate", Err: errors.New("Kerberos bootstrap exceeded five HTTP exchanges")}
+	return &KerberosError{Stage: kerberosStageNegotiate, Err: errors.New("Kerberos bootstrap exceeded five HTTP exchanges")}
+}
+
+func (session *kerberosSession) establishSSPILocked(ctx context.Context) error {
+	protector, connection, err := session.sspi.establish(ctx, session.httpClient, session.endpoint, session.spn)
+	if err != nil {
+		resetErr := session.sspi.reset()
+		session.state = kerberosSessionInvalid
+		return &KerberosError{Stage: kerberosStageNegotiate, Err: errors.Join(err, resetErr)}
+	}
+	if protector == nil || connection == nil {
+		resetErr := session.sspi.reset()
+		session.state = kerberosSessionInvalid
+		return &KerberosError{Stage: kerberosStageNegotiate, Err: errors.Join(errors.New("SSPI Kerberos authentication returned an incomplete context"), resetErr)}
+	}
+	session.protector = protector
+	session.connection = connection
+	session.state = kerberosSessionEstablished
+	return nil
+}
+
+func (session *kerberosSession) runBootstrapExchangeLocked(
+	ctx context.Context,
+	httpClient *http.Client,
+	counting *kerberosCountingRoundTripper,
+) (bool, error) {
+	exchangeID := nextWinRMCaptureExchangeID()
+	counting.resetAuthenticatedConnection()
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, session.endpoint, nil)
+	if err != nil {
+		return false, &KerberosError{Stage: kerberosStageConfig, Err: err}
+	}
+	request.Header.Set("Content-Type", soapXMLContentType)
+	emitWinRMCaptureRecord(exchangeID, "request", "bootstrap", "unencrypted_payload", nil, request, 0, soapXMLContentType, request.Header)
+	emitWinRMCaptureRecord(exchangeID, "request", "bootstrap", "final_packet", nil, request, 0, soapXMLContentType, request.Header)
+
+	negotiator := session.newNegotiator(httpClient)
+	response, err := negotiator.Do(request)
+	debugHTTPRoundTrip(request, response, err)
+	if err != nil {
+		if response != nil {
+			emitWinRMCaptureRecord(exchangeID, "response", "bootstrap", "final_packet", nil, request, response.StatusCode, response.Header.Get("Content-Type"), response.Header)
+			if response.Body != nil {
+				err = errors.Join(err, response.Body.Close())
+			}
+		}
+		return false, &KerberosError{Stage: kerberosStageNegotiate, Err: err}
+	}
+
+	bootstrapBody, bodyErr := readBoundedBody(response.Body, kerberosMaxBootstrapBody)
+	debugHTTPResponseBody(bootstrapBody, bodyErr)
+	emitWinRMCaptureRecord(exchangeID, "response", "bootstrap", "final_packet", bootstrapBody, request, response.StatusCode, response.Header.Get("Content-Type"), response.Header)
+	emitWinRMCaptureRecord(exchangeID, "response", "bootstrap", "unencrypted_payload", bootstrapBody, request, response.StatusCode, response.Header.Get("Content-Type"), response.Header)
+	if bodyErr != nil {
+		return false, &KerberosError{Stage: kerberosStageHTTP, StatusCode: response.StatusCode, Err: bodyErr}
+	}
+
+	connection, changed := counting.authenticatedConnection()
+	if changed {
+		return false, nil
+	}
+	return true, session.completeBootstrapLocked(response.StatusCode, negotiator.Context(), connection)
+}
+
+func (session *kerberosSession) completeBootstrapLocked(statusCode int, gssContext gssapi.Context, connection net.Conn) error {
+	if statusCode != http.StatusOK {
+		return &KerberosError{Stage: kerberosStageHTTP, StatusCode: statusCode, Err: errors.New("Kerberos bootstrap did not return HTTP 200")}
+	}
+	if gssContext == nil {
+		return &KerberosError{Stage: kerberosStageNegotiate, StatusCode: statusCode, Err: errors.New("HTTP 200 response did not complete mutual authentication")}
+	}
+	if connection == nil {
+		return &KerberosError{Stage: kerberosStageNegotiate, Err: errors.New("Kerberos bootstrap did not identify its HTTP connection")}
+	}
+	adapter, err := newKerberosGSSAdapter(gssContext)
+	if err != nil {
+		return &KerberosError{Stage: kerberosStageNegotiate, Err: err}
+	}
+	session.protector = adapter
+	session.connection = connection
+	session.state = kerberosSessionEstablished
+	return nil
 }
 
 func (session *kerberosSession) postPlaintextLocked(ctx context.Context, message string, maxBodySize int) (string, error) {
 	exchangeID := nextWinRMCaptureExchangeID()
 	if maxBodySize <= 0 {
-		return "", &KerberosError{Stage: "config", Err: errors.New("positive envelope size is required")}
+		return "", &KerberosError{Stage: kerberosStageConfig, Err: errors.New("positive envelope size is required")}
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, session.endpoint, strings.NewReader(message))
+	payloadBytes := []byte(message)
+	result, err := session.executeKerberosHTTPExchangeLocked(
+		ctx, exchangeID, "plaintext", soapXMLContentType, payloadBytes, payloadBytes, soapXMLContentType, nil, maxBodySize,
+	)
 	if err != nil {
-		return "", &KerberosError{Stage: "config", Err: err}
+		return "", err
 	}
-	request.Header.Set("Content-Type", soapXML+";charset=UTF-8")
-	debugSOAPPayload("request", "plaintext", []byte(message))
-	emitWinRMCaptureRecord(exchangeID, "request", "plaintext", "unencrypted_payload", []byte(message), request, 0, request.Header.Get("Content-Type"), request.Header)
-	emitWinRMCaptureRecord(exchangeID, "request", "plaintext", "final_packet", []byte(message), request, 0, request.Header.Get("Content-Type"), request.Header)
-	tracker := &kerberosConnectionTracker{expected: session.connection}
-	request = request.WithContext(httptrace.WithClientTrace(request.Context(), tracker.trace()))
-	response, err := session.httpClient.Do(request)
-	debugHTTPRoundTrip(request, response, err)
-	if err != nil {
-		if response != nil && response.Body != nil {
-			_ = response.Body.Close()
-		}
-		session.invalidateLocked()
-		return "", &KerberosError{Stage: "http", Err: err}
+	debugSOAPPayload("response", "plaintext", result.body)
+	emitWinRMCaptureRecord(exchangeID, "response", "plaintext", "unencrypted_payload", result.body, result.request, result.statusCode, result.contentType, result.headers)
+
+	if statusErr := classifyKerberosSOAPStatus(result.statusCode, string(result.body)); statusErr != nil {
+		return "", statusErr
 	}
-	body, readErr := readBoundedBody(response.Body, maxBodySize)
-	debugHTTPResponseBody(body, readErr)
-	debugSOAPPayload("response", "plaintext", body)
-	emitWinRMCaptureRecord(exchangeID, "response", "plaintext", "final_packet", body, request, response.StatusCode, response.Header.Get("Content-Type"), response.Header)
-	emitWinRMCaptureRecord(exchangeID, "response", "plaintext", "unencrypted_payload", body, request, response.StatusCode, response.Header.Get("Content-Type"), response.Header)
-	connection, changed := tracker.result()
-	if connection == nil || changed {
-		session.invalidateLocked()
-		return "", &KerberosError{Stage: "http", Err: errors.New("Kerberos HTTP connection changed; SOAP was not replayed")}
-	}
-	if readErr != nil {
-		session.invalidateLocked()
-		return "", &KerberosError{Stage: "http", StatusCode: response.StatusCode, Err: readErr}
-	}
-	if response.StatusCode != http.StatusOK {
-		fault, faultErr := parseSOAPFaultResponse(string(body))
-		if faultErr == nil {
-			return "", &KerberosError{Stage: "soap", StatusCode: response.StatusCode, Err: fault}
-		}
-		return "", &KerberosError{Stage: "http", StatusCode: response.StatusCode, Err: errors.New("WinRM request failed")}
-	}
-	mediaType, _, contentTypeErr := mime.ParseMediaType(response.Header.Get("Content-Type"))
+	mediaType, _, contentTypeErr := mime.ParseMediaType(result.contentType)
 	if contentTypeErr != nil || !strings.EqualFold(mediaType, soapXML) {
 		session.invalidateLocked()
-		return "", &KerberosError{Stage: "soap", StatusCode: response.StatusCode, Err: errors.New("invalid plaintext response content type")}
+		return "", &KerberosError{Stage: kerberosStageSOAP, StatusCode: result.statusCode, Err: errors.New("invalid plaintext response content type")}
 	}
-	return string(body), nil
+	return string(result.body), nil
 }
 
 func (session *kerberosSession) invalidateLocked() {
@@ -622,12 +660,13 @@ func (reader *kerberosBoundedReadCloser) Read(buffer []byte) (int, error) {
 
 func (reader *kerberosBoundedReadCloser) Close() error { return reader.closer.Close() }
 
-func readBoundedBody(body io.ReadCloser, limit int) (result []byte, err error) {
+func readBoundedBody(body io.ReadCloser, limit int) ([]byte, error) {
 	if body == nil {
 		return nil, nil
 	}
-	defer func() {
-		err = errors.Join(err, body.Close())
-	}()
-	return readBoundedResponseBody(body, limit)
+	result, err := readBoundedResponseBody(body, limit)
+	if closeErr := body.Close(); closeErr != nil {
+		return result, errors.Join(err, closeErr)
+	}
+	return result, err
 }

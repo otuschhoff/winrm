@@ -247,10 +247,53 @@ func (c *Command) initSignalGate() {
 	})
 }
 
+const (
+	commandEOFExitCode  = 16001
+	binarySearchDivisor = 2
+)
+
+func (c *Command) closeOutputPipes(err error) {
+	_ = c.Stderr.write.CloseWithError(err)
+	_ = c.Stdout.write.CloseWithError(err)
+}
+
+func (c *Command) handleOutputRequestError(err error) (bool, error) {
+	if responseError, ok := errors.AsType[*httpResponseError](err); ok {
+		if fault, faultErr := parseSOAPFaultResponse(responseError.body); faultErr == nil {
+			err = fault
+		}
+	}
+	if errors.Is(err, ErrOperationTimeout) {
+		return false, err
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		c.stateMu.Lock()
+		c.exitCode = commandEOFExitCode
+		c.stateMu.Unlock()
+	}
+	c.closeOutputPipes(err)
+	return true, err
+}
+
+func (c *Command) writeCommandOutput(stdout, stderr []byte) error {
+	if len(stdout) > 0 {
+		if _, err := c.Stdout.write.Write(stdout); err != nil {
+			_ = c.Stderr.write.CloseWithError(err)
+			return err
+		}
+	}
+	if len(stderr) > 0 {
+		if _, err := c.Stderr.write.Write(stderr); err != nil {
+			_ = c.Stdout.write.CloseWithError(err)
+			return err
+		}
+	}
+	return nil
+}
+
 func (c *Command) slurpAllOutput() (bool, error) {
 	if err := c.check(); err != nil {
-		c.Stderr.write.CloseWithError(err)
-		c.Stdout.write.CloseWithError(err)
+		c.closeOutputPipes(err)
 		return true, err
 	}
 
@@ -259,48 +302,20 @@ func (c *Command) slurpAllOutput() (bool, error) {
 
 	response, err := c.client.sendRequestContext(c.ctx, request)
 	if err != nil {
-		var responseError *httpResponseError
-		if errors.As(err, &responseError) {
-			if fault, faultErr := parseSOAPFaultResponse(responseError.body); faultErr == nil {
-				err = fault
-			}
-		}
-		if errors.Is(err, ErrOperationTimeout) {
-			return false, err
-		}
-		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-			c.stateMu.Lock()
-			c.exitCode = 16001
-			c.stateMu.Unlock()
-		}
-
-		c.Stderr.write.CloseWithError(err)
-		c.Stdout.write.CloseWithError(err)
-		return true, err
+		return c.handleOutputRequestError(err)
 	}
 
-	var exitCode int
 	var stdout, stderr bytes.Buffer
 	finished, exitCode, err := parseSlurpOutputErrResponse(response, &stdout, &stderr, c.id)
 	if err != nil {
 		if errors.Is(err, ErrOperationTimeout) {
 			return false, err
 		}
-		c.Stderr.write.CloseWithError(err)
-		c.Stdout.write.CloseWithError(err)
+		c.closeOutputPipes(err)
 		return true, err
 	}
-	if stdout.Len() > 0 {
-		if _, err := c.Stdout.write.Write(stdout.Bytes()); err != nil {
-			_ = c.Stderr.write.CloseWithError(err)
-			return true, err
-		}
-	}
-	if stderr.Len() > 0 {
-		if _, err := c.Stderr.write.Write(stderr.Bytes()); err != nil {
-			_ = c.Stdout.write.CloseWithError(err)
-			return true, err
-		}
+	if err := c.writeCommandOutput(stdout.Bytes(), stderr.Bytes()); err != nil {
+		return true, err
 	}
 	if finished {
 		c.stateMu.Lock()
@@ -362,45 +377,50 @@ func (w *commandWriter) write(data []byte, eof bool) (int, error) {
 		return 0, io.ErrClosedPipe
 	}
 	if eof && len(data) > 0 {
-		request := NewSendInputRequest(w.client.url, w.shell.id, w.id, data[:1], true, &w.client.Parameters)
-		minimumFinalSize := len(request.String())
-		request.Free()
-		if minimumFinalSize > w.client.Parameters.EnvelopeSize {
-			return 0, fmt.Errorf("envelope size %d is too small for command input metadata", w.client.Parameters.EnvelopeSize)
+		if err := w.validateFinalInputEnvelope(data[:1]); err != nil {
+			return 0, err
 		}
 	}
 
-	var (
-		written int
-		err     error
-	)
-	origLen := len(data)
-	for len(data) > 0 {
-		n, sizeErr := w.maxInputChunkSize(data, eof)
-		if sizeErr != nil {
-			err = sizeErr
-			break
-		}
-		last := n == len(data)
-		if err = w.sendInput(data[:n], eof && last); err != nil {
-			break
-		}
-		data = data[n:]
-		written += n
-	}
-	if eof && origLen == 0 {
+	written, err := w.writeInputChunks(data, eof)
+	if eof && len(data) == 0 {
 		err = w.sendInput(nil, true)
 	}
 	if eof && err == nil {
 		w.eof = true
 	}
-
-	// signal that we couldn't write all data
-	if err == nil && written < origLen {
+	if err == nil && written < len(data) {
 		err = io.ErrShortWrite
 	}
 
 	return written, err
+}
+
+func (w *commandWriter) validateFinalInputEnvelope(sample []byte) error {
+	request := NewSendInputRequest(w.client.url, w.shell.id, w.id, sample, true, &w.client.Parameters)
+	minimumFinalSize := len(request.String())
+	request.Free()
+	if minimumFinalSize > w.client.Parameters.EnvelopeSize {
+		return fmt.Errorf("envelope size %d is too small for command input metadata", w.client.Parameters.EnvelopeSize)
+	}
+	return nil
+}
+
+func (w *commandWriter) writeInputChunks(data []byte, eof bool) (int, error) {
+	written := 0
+	for len(data) > 0 {
+		n, err := w.maxInputChunkSize(data, eof)
+		if err != nil {
+			return written, err
+		}
+		last := n == len(data)
+		if err := w.sendInput(data[:n], eof && last); err != nil {
+			return written, err
+		}
+		data = data[n:]
+		written += n
+	}
+	return written, nil
 }
 
 func (w *commandWriter) maxInputChunkSize(data []byte, eof bool) (int, error) {
@@ -410,7 +430,7 @@ func (w *commandWriter) maxInputChunkSize(data []byte, eof bool) (int, error) {
 	}
 	best := 0
 	for low, high := 1, len(data); low <= high; {
-		candidate := low + (high-low)/2
+		candidate := low + (high-low)/binarySearchDivisor
 		request := NewSendInputRequest(
 			w.client.url,
 			w.shell.id,

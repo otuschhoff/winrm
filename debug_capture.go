@@ -32,6 +32,7 @@ const (
 	winrmCaptureHeaderCount   = 64
 	winrmCaptureMetadataLimit = 8 << 10
 	winrmCaptureFlushTimeout  = 5 * time.Second
+	winrmCaptureFileMode      = 0o600
 )
 
 type winrmCaptureRecord struct {
@@ -279,36 +280,29 @@ func parseCaptureGSSDetails(payload []byte, contentType string) *winrmCaptureGSS
 		return nil
 	}
 	details := &winrmCaptureGSSDetails{Protocol: contentType}
-	streamMarker := []byte("\tContent-Type: application/octet-stream\r\n")
-	streamStart := bytes.Index(payload, streamMarker)
-	if streamStart < 0 {
+	metadata, stream, _, found := splitKerberosEncryptedBody(payload, []byte(kerberosMultipartStreamMarker), kerberosMultipartBoundary)
+	if !found {
 		details.ParseError = "encrypted stream marker is missing"
 		return details
 	}
-	stream := payload[streamStart+len(streamMarker):]
-	terminalBoundary := []byte("--" + kerberosMultipartBoundary + "--\r\n")
-	if boundaryStart := bytes.LastIndex(stream, terminalBoundary); boundaryStart >= 0 {
-		stream = stream[:boundaryStart]
-	}
-	if len(stream) < 4 {
+	if len(stream) < kerberosGSSLengthPrefixSize {
 		details.ParseError = "encrypted stream is missing security header length"
 		return details
 	}
-	headerLength := int(binary.LittleEndian.Uint32(stream[:4]))
+	headerLength := int(binary.LittleEndian.Uint32(stream[:kerberosGSSLengthPrefixSize]))
 	details.SignatureLength = headerLength
-	if headerLength < kerberosGSSHeaderLength || 4+headerLength > len(stream) {
+	if headerLength < kerberosGSSHeaderLength || kerberosGSSLengthPrefixSize+headerLength > len(stream) {
 		details.ParseError = fmt.Sprintf("invalid Kerberos security header length %d", headerLength)
 		return details
 	}
-	header := stream[4 : 4+headerLength]
-	details.SealedPayloadBytes = len(stream) - 4 - headerLength
+	header := stream[kerberosGSSLengthPrefixSize : kerberosGSSLengthPrefixSize+headerLength]
+	details.SealedPayloadBytes = len(stream) - kerberosGSSLengthPrefixSize - headerLength
 	details.WrapTokenID = fmt.Sprintf("0x%02x%02x", header[0], header[1])
 	details.Flags = header[2]
 	details.EC = int(binary.BigEndian.Uint16(header[4:6]))
 	details.RRC = int(binary.BigEndian.Uint16(header[6:8]))
 	details.SndSeqNum = binary.BigEndian.Uint64(header[8:16])
 
-	metadata := payload[:streamStart]
 	if marker := []byte(";Length="); bytes.Contains(metadata, marker) {
 		lengthText := metadata[bytes.LastIndex(metadata, marker)+len(marker):]
 		if end := bytes.Index(lengthText, []byte("\r\n")); end >= 0 {
@@ -386,18 +380,18 @@ func writeCaptureFile(filePath string, encoded []byte) {
 			_, _ = fmt.Fprintf(os.Stderr, "[DEBUG][WINRM-CAPTURE] capture-file-error=%q\n", err)
 			return
 		}
-		if err := os.Chmod(rotatedPath, 0o600); err != nil {
+		if err := os.Chmod(rotatedPath, winrmCaptureFileMode); err != nil {
 			_, _ = fmt.Fprintf(os.Stderr, "[DEBUG][WINRM-CAPTURE] capture-file-error=%q\n", err)
 			return
 		}
 	}
 	//nolint:gosec // Capture file path is explicitly configured by the operator via OPSCTL_DEBUG_WINRM_CAPTURE_FILE.
-	file, err := os.OpenFile(filePath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	file, err := os.OpenFile(filePath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, winrmCaptureFileMode)
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "[DEBUG][WINRM-CAPTURE] capture-file-error=%q\n", err)
 		return
 	}
-	if chmodErr := file.Chmod(0o600); chmodErr != nil {
+	if chmodErr := file.Chmod(winrmCaptureFileMode); chmodErr != nil {
 		_ = file.Close()
 		_, _ = fmt.Fprintf(os.Stderr, "[DEBUG][WINRM-CAPTURE] capture-file-error=%q\n", chmodErr)
 		return

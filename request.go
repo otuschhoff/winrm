@@ -1,15 +1,29 @@
 package winrm
 
 import (
+	"crypto/rand"
 	"encoding/base64"
+	"fmt"
 
-	"github.com/gofrs/uuid"
 	"github.com/otuschhoff/winrm/soap"
 )
 
+const (
+	uuidVersion4Mask   = 0x0f
+	uuidVersion4Bits   = 0x40
+	uuidVariantMask    = 0x3f
+	uuidVariantRFC4122 = 0x80
+)
+
 func genUUID() string {
-	id := uuid.Must(uuid.NewV4())
-	return "uuid:" + id.String()
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic(fmt.Sprintf("generate uuid: %v", err))
+	}
+	// RFC 4122 section 4.4: version 4, variant 2 (10xx).
+	b[6] = (b[6] & uuidVersion4Mask) | uuidVersion4Bits
+	b[8] = (b[8] & uuidVariantMask) | uuidVariantRFC4122
+	return fmt.Sprintf("uuid:%08x-%04x-%04x-%04x-%012x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
 func defaultHeaders(message *soap.SoapMessage, url string, params *Parameters) *soap.SoapHeader {

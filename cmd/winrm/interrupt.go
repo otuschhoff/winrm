@@ -29,9 +29,11 @@ func (h *interruptHandler) dispatch() {
 	handle()
 }
 
+const interruptForwardTimeout = 5 * time.Second
+
 func forwardInterrupt(ctx context.Context, interrupt func(context.Context) error, stderr io.Writer) func() {
 	return func() {
-		interruptContext, cancel := context.WithTimeout(ctx, 5*time.Second)
+		interruptContext, cancel := context.WithTimeout(ctx, interruptForwardTimeout)
 		defer cancel()
 		err := interrupt(interruptContext)
 		if err != nil {
