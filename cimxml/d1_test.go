@@ -141,6 +141,16 @@ func TestParseCIMDateTimeAndInterval(t *testing.T) {
 	if _, err := ParseCIMDateTime("not-a-date"); err == nil {
 		t.Fatal("expected error for invalid datetime")
 	}
+	for _, bad := range []string{
+		"20260230000000.000000+000", // Feb 30
+		"20260229000000.000000+000", // Feb 29 on non-leap year
+		"20260431000000.000000+000", // Apr 31
+		"20261209103060.000000+000", // sec 60
+	} {
+		if _, err := ParseCIMDateTime(bad); err == nil {
+			t.Fatalf("expected error for invalid calendar date %q", bad)
+		}
+	}
 
 	// ISO 8601 interval.
 	d1, err := ParseCIMInterval("P2DT3H4M5.5S")

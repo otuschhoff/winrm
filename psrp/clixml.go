@@ -206,7 +206,10 @@ func writeCLIXMLEscapedRune(b *strings.Builder, r rune) {
 // the outer <Objs> wrapper, matching MS-PSRP message Data payloads).
 func MarshalCLIXML(value any) ([]byte, error) {
 	var b bytes.Buffer
-	enc := clixmlEncoder{w: &b}
+	enc := clixmlEncoder{
+		w:    &b,
+		seen: make(map[*PSObject]int),
+	}
 	if err := enc.encodeValue("", value, 0); err != nil {
 		return nil, err
 	}
@@ -216,6 +219,7 @@ func MarshalCLIXML(value any) ([]byte, error) {
 type clixmlEncoder struct {
 	w      *bytes.Buffer
 	nextID int
+	seen   map[*PSObject]int
 }
 
 func (e *clixmlEncoder) encodeValue(name string, value any, depth int) error {
@@ -292,8 +296,15 @@ func (e *clixmlEncoder) encodePSObject(name string, obj *PSObject, depth int) er
 		e.writeEmptyTag("Nil", name)
 		return nil
 	}
+	if prevID, ok := e.seen[obj]; ok {
+		e.w.WriteString("<Ref")
+		e.writeNameAttr(name)
+		_, _ = fmt.Fprintf(e.w, ` RefId="%d"/>`, prevID)
+		return nil
+	}
 	refID := e.nextID
 	e.nextID++
+	e.seen[obj] = refID
 	e.w.WriteString("<Obj")
 	e.writeNameAttr(name)
 	_, _ = fmt.Fprintf(e.w, ` RefId="%d">`, refID)

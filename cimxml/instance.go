@@ -404,7 +404,7 @@ func (st *propertyDecodeState) buildValue(start xml.StartElement) Value {
 
 func isXSINil(attrs []xml.Attr) bool {
 	for _, a := range attrs {
-		if a.Name.Local == "nil" && strings.EqualFold(strings.TrimSpace(a.Value), "true") {
+		if a.Name.Local == "nil" && a.Name.Space == soap.NS_SCHEMA_INST && strings.EqualFold(strings.TrimSpace(a.Value), "true") {
 			return true
 		}
 	}

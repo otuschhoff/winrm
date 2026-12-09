@@ -76,13 +76,14 @@ type Subscription struct {
 	autoRenew     bool
 	now           func() time.Time
 
-	mu            sync.Mutex
-	identifier    string
-	enumContext   string
-	expiresAt     time.Time
-	bookmark      string
-	closed        bool
-	endOfSequence bool
+	mu              sync.Mutex
+	identifier      string
+	enumContext     string
+	expiresAt       time.Time
+	bookmark        string
+	closed          bool
+	endOfSequence   bool
+	renewInProgress bool
 }
 
 // Subscribe creates a new Pull-mode WS-Eventing subscription on the remote host.
@@ -223,17 +224,24 @@ func (s *Subscription) maybeAutoRenew(ctx context.Context) error {
 		return nil
 	}
 	s.mu.Lock()
-	closed := s.closed
-	expiresAt := s.expiresAt
+	shouldRenew := !s.closed && !s.renewInProgress && !s.expiresAt.IsZero() &&
+		s.expiresAt.Sub(s.now()) < s.leaseDuration/autoRenewDivisor
+	if shouldRenew {
+		s.renewInProgress = true
+	}
 	s.mu.Unlock()
-	if closed || expiresAt.IsZero() {
+
+	if !shouldRenew {
 		return nil
 	}
-	remaining := expiresAt.Sub(s.now())
-	if remaining < s.leaseDuration/autoRenewDivisor {
-		if _, err := s.Renew(ctx, s.leaseDuration); err != nil {
-			return fmt.Errorf("auto-renew subscription: %w", err)
-		}
+	defer func() {
+		s.mu.Lock()
+		s.renewInProgress = false
+		s.mu.Unlock()
+	}()
+
+	if _, err := s.Renew(ctx, s.leaseDuration); err != nil {
+		return fmt.Errorf("auto-renew subscription: %w", err)
 	}
 	return nil
 }

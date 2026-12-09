@@ -63,10 +63,7 @@ func OpenRunspacePool(ctx context.Context, client *wsman.Client, opts PoolOption
 	if minRS <= 0 {
 		minRS = 1
 	}
-	maxRS := opts.MaxRunspaces
-	if maxRS < minRS {
-		maxRS = minRS
-	}
+	maxRS := max(opts.MaxRunspaces, minRS)
 
 	poolID := NewGUID()
 	frag := NewFragmenter(maxFragmentBlobSize(client))

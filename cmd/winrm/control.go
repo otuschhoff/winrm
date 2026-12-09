@@ -47,6 +47,11 @@ type controlReply struct {
 	Message string `json:"message,omitempty"`
 }
 
+type pooledPSRP struct {
+	mu   sync.Mutex
+	pool *psrp.RunspacePool
+}
+
 type controlMasterServer struct {
 	client     *winrm.Client
 	host       string
@@ -61,7 +66,7 @@ type controlMasterServer struct {
 	mu         sync.Mutex
 	active     int
 	idleTimer  *time.Timer
-	psrpPools  map[string]*psrp.RunspacePool
+	psrpPools  map[string]*pooledPSRP
 }
 
 func startControlMaster(ctx context.Context, client *winrm.Client, o options, socketPath string) (*controlMasterServer, error) {
@@ -98,7 +103,7 @@ func startControlMaster(ctx context.Context, client *winrm.Client, o options, so
 		persist:    persist,
 		listener:   listener,
 		ctx:        masterCtx,
-		psrpPools:  make(map[string]*psrp.RunspacePool),
+		psrpPools:  make(map[string]*pooledPSRP),
 		cancel:     cancel,
 	}
 	go func() {
@@ -162,8 +167,8 @@ func (s *controlMasterServer) stop() {
 			s.idleTimer.Stop()
 		}
 		pools := make([]*psrp.RunspacePool, 0, len(s.psrpPools))
-		for k, p := range s.psrpPools {
-			pools = append(pools, p)
+		for k, entry := range s.psrpPools {
+			pools = append(pools, entry.pool)
 			delete(s.psrpPools, k)
 		}
 		s.mu.Unlock()
@@ -286,15 +291,18 @@ func (s *controlMasterServer) handleExec(msg controlMsg, dec *json.Decoder, send
 	_ = send(controlReply{Type: "exit", Code: code, Message: errMsg})
 }
 
-func (s *controlMasterServer) getOrOpenPSRPPool(ctx context.Context, cfgName string) (*psrp.RunspacePool, error) {
+func (s *controlMasterServer) getOrOpenPSRPPool(ctx context.Context, cfgName string) (*pooledPSRP, error) {
 	key := strings.TrimSpace(cfgName)
 	if key == "" {
 		key = psrp.DefaultConfiguration
 	}
 	s.mu.Lock()
-	if existing, ok := s.psrpPools[key]; ok && existing.State() == psrp.RunspacePoolOpened {
-		s.mu.Unlock()
-		return existing, nil
+	if existing, ok := s.psrpPools[key]; ok {
+		if existing.pool.State() == psrp.RunspacePoolOpened {
+			s.mu.Unlock()
+			return existing, nil
+		}
+		delete(s.psrpPools, key)
 	}
 	s.mu.Unlock()
 
@@ -304,22 +312,23 @@ func (s *controlMasterServer) getOrOpenPSRPPool(ctx context.Context, cfgName str
 	if err != nil {
 		return nil, fmt.Errorf("open pooled PSRP runspace pool %q: %w", key, err)
 	}
+	entry := &pooledPSRP{pool: pool}
 	s.mu.Lock()
-	if existing, ok := s.psrpPools[key]; ok && existing.State() == psrp.RunspacePoolOpened {
+	if existing, ok := s.psrpPools[key]; ok && existing.pool.State() == psrp.RunspacePoolOpened {
 		s.mu.Unlock()
 		_ = pool.Close(context.WithoutCancel(ctx))
 		return existing, nil
 	}
-	s.psrpPools[key] = pool
+	s.psrpPools[key] = entry
 	s.mu.Unlock()
-	return pool, nil
+	return entry, nil
 }
 
 func (s *controlMasterServer) handlePSRPExec(msg controlMsg, dec *json.Decoder, send func(controlReply) error) {
 	execCtx, cancel := context.WithCancel(s.ctx)
 	defer cancel()
 
-	pool, err := s.getOrOpenPSRPPool(execCtx, msg.Configuration)
+	entry, err := s.getOrOpenPSRPPool(execCtx, msg.Configuration)
 	if err != nil {
 		_ = send(controlReply{Type: "exit", Code: exitCodeGeneral, Message: err.Error()})
 		return
@@ -333,12 +342,16 @@ func (s *controlMasterServer) handlePSRPExec(msg controlMsg, dec *json.Decoder, 
 
 	stdoutW := &controlStreamWriter{streamType: "stdout", send: send}
 	stderrW := &controlStreamWriter{streamType: "stderr", send: send}
-	code, runErr := runPSRPSession(execCtx, pool, options{
+	// Serialize pipeline execution on a shared MaxRunspaces=1 pool so concurrent
+	// multiplexed clients do not race on the pool's WS-Man Receive / Defragmenter.
+	entry.mu.Lock()
+	code, runErr := runPSRPSession(execCtx, entry.pool, options{
 		shell:         shellPSRP,
 		configuration: msg.Configuration,
 		command:       msg.Command,
 		escapeChar:    "none",
 	}, stdinR, stdoutW, stderrW, nil)
+	entry.mu.Unlock()
 	errMsg := ""
 	if runErr != nil {
 		errMsg = runErr.Error()

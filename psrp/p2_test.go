@@ -136,6 +136,26 @@ func TestCLIXMLRefAndTNRefAndDepthLimit(t *testing.T) {
 		t.Fatalf("RefId 0 not resolved to first object: %+v", second.Extended["Link"])
 	}
 
+	// Encoder deduplicates repeated/cyclic *PSObject references with <Ref RefId="..."/>.
+	shared := &PSObject{ToString: "shared"}
+	root := &PSObject{Extended: map[string]any{"A": shared, "B": shared}}
+	root.Extended["Self"] = root
+	encCyclic, err := MarshalCLIXML(root)
+	if err != nil {
+		t.Fatalf("MarshalCLIXML cyclic/shared failed: %v", err)
+	}
+	if !strings.Contains(string(encCyclic), `<Ref N="B" RefId=`) || !strings.Contains(string(encCyclic), `<Ref N="Self" RefId="0"/>`) {
+		t.Fatalf("expected <Ref> deduplication in CLIXML:\n%s", string(encCyclic))
+	}
+	decCyclic, err := DecodeCLIXML(encCyclic)
+	if err != nil {
+		t.Fatalf("DecodeCLIXML cyclic/shared failed: %v", err)
+	}
+	decRoot := decCyclic.(*PSObject)
+	if decRoot.Extended["Self"] != decRoot || decRoot.Extended["A"] != decRoot.Extended["B"] {
+		t.Fatalf("cyclic/shared reference identity not preserved")
+	}
+
 	// Nesting depth guard.
 	deep := strings.Repeat(`<Obj RefId="x"><LST>`, maxCLIXMLDepth+2) + `<S>leaf</S>` + strings.Repeat(`</LST></Obj>`, maxCLIXMLDepth+2)
 	if _, err := DecodeCLIXML([]byte(deep)); err == nil || !strings.Contains(err.Error(), "nesting depth") {

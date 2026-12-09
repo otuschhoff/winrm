@@ -70,7 +70,7 @@ func parseDMTFTimestamp(s string) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, err
 	}
-	if month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || sec > 60 {
+	if month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || sec > 59 {
 		return time.Time{}, fmt.Errorf("out-of-range DMTF datetime %q", s)
 	}
 
@@ -82,7 +82,11 @@ func parseDMTFTimestamp(s string) (time.Time, error) {
 		}
 		loc = time.FixedZone("", offsetSec)
 	}
-	return time.Date(year, time.Month(month), day, hour, minute, sec, micro*1000, loc), nil
+	t := time.Date(year, time.Month(month), day, hour, minute, sec, micro*1000, loc)
+	if t.Year() != year || int(t.Month()) != month || t.Day() != day {
+		return time.Time{}, fmt.Errorf("invalid calendar date in DMTF datetime %q", s)
+	}
+	return t, nil
 }
 
 func parseDMTFField(field string, wildcardDefault int, label string) (int, error) {

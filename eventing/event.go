@@ -371,16 +371,15 @@ func formatEventDecodeErr(raw []byte, err error) error {
 func sniffEventRecordID(raw []byte) uint64 {
 	const openTag = "<EventRecordID>"
 	const closeTag = "</EventRecordID>"
-	idx := bytes.Index(raw, []byte(openTag))
-	if idx < 0 {
+	_, rest, ok := bytes.Cut(raw, []byte(openTag))
+	if !ok {
 		return 0
 	}
-	rest := raw[idx+len(openTag):]
-	end := bytes.Index(rest, []byte(closeTag))
-	if end <= 0 {
+	valBytes, _, ok := bytes.Cut(rest, []byte(closeTag))
+	if !ok || len(valBytes) == 0 {
 		return 0
 	}
-	v, err := strconv.ParseUint(strings.TrimSpace(string(rest[:end])), 10, 64)
+	v, err := strconv.ParseUint(strings.TrimSpace(string(valBytes)), 10, 64)
 	if err != nil {
 		return 0
 	}
