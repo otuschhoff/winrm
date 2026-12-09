@@ -322,3 +322,111 @@ Each phase below is self-contained, ordered to minimize merge conflicts and risk
   - `GOTOOLCHAIN=go1.26.11 golangci-lint-report run --config .golangci.yml` exits **0** with **0 issues**.
   - `GOTOOLCHAIN=go1.26.11 govulncheck ./...` exits **0** with **0** advisories.
   - `go mod tidy` produces no diff; `go.mod` has only 3 direct dependencies (`gokrb5/v8`, `sspi`, `x/term`).
+
+---
+
+## Part II: Post-Expansion Full-Project Code Review (Revision `f022bc7`)
+
+- **Reviewed revision:** `f022bc7f6482adf3c8ebd838e356ad913353a227` (`main`, after OpenSSH CLI parity + `wsman`, `psrp`, `eventing`, `cimxml`, `cim`, and `cmd/winrm-events`)
+- **Review date:** `2026-12-09`
+- **Codebase size:** **28,675 LOC** across **9 Go packages** (16,497 production LOC + 12,178 test LOC)
+- **Direct dependencies:** **3** (`github.com/alexbrainman/sspi`, `github.com/otuschhoff/gokrb5/v8 v8.6.3`, `golang.org/x/term v0.48.0`) — zero external dependencies added across all 6 new packages.
+
+### Current Baseline Metrics (Post-Expansion)
+
+| Check | Result | Delta vs Pre-Refactor (`0f5c18e`) |
+| --- | --- | --- |
+| `./scripts/test.sh` (`-race -shuffle=on -covermode=atomic`) | **PASS** across all 9 packages (**83.6%** total) | Expanded from 3 → 9 packages |
+| `go build ./...` | **PASS** | Clean |
+| `golangci-lint-report --config .golangci.yml` (incl. NilAway) | **0 issues** | Down from **417 issues** (incl. 40 NilAway) |
+| `golangci-lint-report --config .golangci-report.yml` (prod only) | **505 advisory issues** (0 nilaway, 0 errcheck, 0 gosec) | Mostly `exhaustruct_v5` (205), `lll` (132), `cyclop` (47), `goconst` (44), `funcorder` (42) |
+| `golangci-lint-report --config .golangci-report.yml` (all files) | **1,566 advisory issues** | Dominated by test `exhaustruct_v5` (635) & `lll` (441) |
+| `govulncheck ./...` | **0 symbol, 0 package, 0 module** | Down from 8 advisories (`x/net`, `x/crypto`) |
+| 10 Fuzz targets (`wsman`, `psrp`, `eventing`, `cimxml`) | **PASS** (~1.3M execs, 0 crashes) | New |
+| `BenchmarkParseOutputResponse/decoded-65536` | **2.44 ms/op**, **521 KB/op**, **109 allocs/op** | Allocs down **85%** (`715` → `109`) |
+| `BenchmarkKerberosGSSWrapUnwrap64KiB` | **1.13 ms/op**, **988 KB/op**, **186 allocs/op** | Bytes down **34%** (`1.50 MB` → `988 KB`) |
+| `BenchmarkKerberosGSSFramer64KiB` | **1.98 ms/op**, **1.06 MB/op**, **203 allocs/op** | Bytes down **32%** (`1.57 MB` → `1.06 MB`) |
+| `BenchmarkCommandCapacity/65536/c=1/debug=false` | **6.04 ms/op**, **1.44 MB/op**, **1,593 allocs/op** | Allocs down **62%** (`4,207` → `1,593`) |
+| `BenchmarkQueryInto100Services` (new) | **5.43 ms/op**, **914 KB/op**, **13,913 allocs/op** | Baseline for CIM WS-Man optimization |
+
+---
+
+### Assessment by Dimension
+
+#### 1. Code Quality & Maintainability — **Strong (Minor Advisory Debt)**
+- **Strengths:** Strict `.golangci.yml` gate (including `gocognit <= 15`, `nestif < 4`, `exhaustive`, `wrapcheck`, `nilaway`, `gochecknoglobals`) is at **0 issues** across all 28.7k LOC.
+- **Findings:**
+  - **R1.1 (Medium) — Monolithic files & borderline function length:** Three production files exceed 800 LOC ([cmd/winrm/main.go](../cmd/winrm/main.go) at 943 LOC, [psrp/clixml.go](../psrp/clixml.go) at 885 LOC, [eventing/client.go](../eventing/client.go) at 808 LOC), and 5 production functions exceed the advisory 60-line / 40-statement `funlen` cap (`Subscribe` 66L, `GetCommandMetadata` 64L, `soap.SoapHeader.Build` 62L, `runViaControlSocket` 61L, `systemErrorSummary` 47 stmts).
+  - **R1.2 (Medium) — Dead production helpers (`unused` when `--tests=false`):** [error.go](../error.go#L4) `winrmError` is completely unused; [cmd/winrm/main.go](../cmd/winrm/main.go#L744-L748) `run` / `runWithResolver` and [debug_capture.go](../debug_capture.go#L142) `flushWinRMCapture` are only referenced by `_test.go` files.
+  - **R1.3 (Low) — Advisory `mnd` & `cyclop`:** 17 magic numbers in `psrp/` (bit/byte shifts `7`/`8`, UTF-16LE stride `2`, CLIXML escape lengths `7`/`14`, envelope min blob `1024`) and 47 functions with `cyclop > 10` (highest: `parseDMTFTimestamp` 21, `systemErrorSummary` 21, `applyAuthAndNetOption` 18, `formatCIMScalar` 17).
+  - **R1.4 (Low) — Coverage gaps in CLI packages:** `cmd/winrm-events` is at **65.8%** (client builder / Kerberos decorator / `main` paths untested) and `cim` is at **73.3%** (error/validation branches), while `wsman` (94.7%), `soap` (95.8%), `winrm` (89.4%), and `eventing` (89.0%) are high.
+
+#### 2. Error Handling — **Strong (Small Refinement Opportunities)**
+- **Strengths:** Zero `errcheck` or `errorlint` issues in production code; SOAP faults propagate as wrapped `*winrm.SOAPFaultError` across `wsman`, `eventing`, `cim`, and `psrp`; `OperationTimeout` (`2150858793` / `TimedOut`) is cleanly handled in both `psrp` and `eventing`.
+- **Findings:**
+  - **R2.1 (Medium) — Duplicated `isOperationTimeoutFault` & sentinel drift:** `isOperationTimeoutFault` and `wsmanCodeOperationTimeout = "2150858793"` are duplicated in [psrp/wsman_transport.go](../psrp/wsman_transport.go) and [eventing/client.go](../eventing/client.go) instead of living once in `wsman` (e.g., `wsman.IsOperationTimeout(err)`).
+  - **R2.2 (Low) — `nilnil` returns in `psrp` & `cmd/winrm`:** 7 production `nilnil` advisory findings ([psrp/clixml.go](../psrp/clixml.go#L453), [psrp/clixml.go](../psrp/clixml.go#L462), [psrp/host.go](../psrp/host.go#L68-L74), [cmd/winrm/main.go](../cmd/winrm/main.go#L539), [cmd/winrm/main.go](../cmd/winrm/main.go#L627)) — mostly intentional for void host methods / optional decorators, but `DecodeCLIXML` on empty input should document its `(nil, nil)` contract clearly or return a typed sentinel.
+  - **R2.3 (Low) — Test-only `errcheck` (9 findings):** Unchecked `defer *.Close()` in legacy [cmd/winrm/main_test.go](../cmd/winrm/main_test.go), [cmd/winrm/interrupt_test.go](../cmd/winrm/interrupt_test.go), and [cmd/winrm/target_test.go](../cmd/winrm/target_test.go).
+
+#### 3. Directory & Filename Structure — **Good (Phase-Numbered Test Files Should Be Renamed)**
+- **Strengths:** Clean layered package hierarchy with zero circular dependencies:
+  `soap` → `winrm` → `wsman` → `{psrp, eventing, cimxml → cim}` → `{cmd/winrm, cmd/winrm-events}`.
+- **Findings:**
+  - **R3.1 (Medium) — Implementation-phase test filenames:** New packages use chronological phase filenames (`psrp/p1_test.go`–`p4_test.go`, `eventing/e1_test.go`–`e2_test.go`, `cimxml/d1_test.go`–`d3_test.go`, `cim/c1_test.go`–`c3_test.go`, plus legacy `http_phase_b_test.go` and `kerberos_phase4_test.go`). Renaming tests to match their subjects (e.g., `fragment_test.go`, `clixml_test.go`, `runspace_test.go`, `crypto_test.go`, `event_test.go`, `client_test.go`, `instance_test.go`, `unmarshal_test.go`) improves long-term navigability.
+  - **R3.2 (Low) — Duplicated CLI auth/TLS helpers:** [cmd/winrm/main.go](../cmd/winrm/main.go) and [cmd/winrm-events/main.go](../cmd/winrm-events/main.go) duplicate `readOptionalFile`, password-file reading, and Kerberos decorator wiring. Extracting a small `internal/cliauth` package would remove duplication if more CLIs (e.g., `winrm-cim`) are added.
+  - **R3.3 (Low) — Local ignored workspace artifacts:** Untracked/gitignored local test artifacts (`ot.pw`, `otusch.pw`, `target`, `user`, `winrm.test`, `bin/winrm`) are properly excluded by [.gitignore](../.gitignore), but developers should avoid storing plaintext `.pw` files in the repo root (prefer `WINRM_PASSWORD` or `$XDG_RUNTIME_DIR`).
+
+#### 4. Formatting & Syntax Quality — **Excellent**
+- `gofmt -l .`, `gofumpt`, and `gci` report **0 diffs** across the entire repository.
+- Modern Go 1.26+ idioms (`iter.Seq2`, `range N`, `min`/`max`, `slices.Sort`, `errors.AsType`, `context.WithoutCancel`) are used consistently; only 1 production `modernize` hint remains ([psrp/host.go](../psrp/host.go#L148) `slices.Backward`).
+
+#### 5. Heap Memory Allocations & Performance — **Good, Clear Optimization Targets in `cimxml`/`soap`/`psrp`**
+- **Findings:**
+  - **R5.1 (High) — Redundant `xmlns` attributes emitted by `soap.Element`:** In [soap/dom.go](../soap/dom.go), calling `ns.SetTo(el)` emits `xmlns:<prefix>="<uri>"` on **every** child element even when an ancestor already declared the identical prefix+URI. On `cimxml.EncodeInstance` and `cimxml.EncodeMethodInput`, this inflates serialized XML by **2x–3x** and increases string/buffer allocations.
+  - **R5.2 (High) — `cimxml` per-item decode & `Unmarshal` allocations (`BenchmarkQueryInto100Services`: 914 KB / 13,913 allocs ≈ 139 allocs/service):**
+    1. `cim.streamEnumeration` calls `cimxml.DecodeItem(rawItem)`, which creates a fresh `xml.NewDecoder` + `bytes.NewReader` + `map[string]Value` per item.
+    2. `(*Instance).Unmarshal` allocates a second `lowerProps` map (`indexPropertiesLower`) and calls `strings.ToLower` for every property on every row, and walks `reflect.Type` fields repeatedly without caching per-struct field metadata (`sync.Map` keyed by `reflect.Type`).
+    3. Caching struct field maps by `reflect.Type` and checking exact-match properties before building `lowerProps` lazily can cut `QueryInto` allocations by ~40–50%.
+  - **R5.3 (Medium) — `psrp/clixml.go` `sortedMapKeys` insertion sort & `DecodeCLIXMLString`:** `sortedMapKeys` uses manual $O(n^2)$ insertion sort instead of `slices.Sort`, and `clixmlEncoder` can pre-grow its `bytes.Buffer`.
+  - **R5.4 (Medium) — `KerberosGSSWrapUnwrap64KiB` (988 KB / 186 allocs):** Still allocates ~15x payload size per 64 KiB round-trip due to `gokrb5` internal wrap/unwrap allocations; pooling intermediate framing buffers in `kerberosMessageFramer` can trim framer overhead further.
+
+#### 6. Security — **Strong (One Protocol-Level Hardening Item)**
+- **Strengths:**
+  - `govulncheck ./...` reports **0 vulnerabilities** (symbol, package, and module).
+  - Zero `gosec` findings in production code.
+  - All XML/CLIXML/fragment decoders enforce explicit DoS bounds (envelope depth 256, CLIXML depth 64 & ref table 65,536, defragmenter 16 MiB / 4,096 frags / 64 pending objects, CIM depth 32 & 4,096 properties).
+  - Basic/Cert auth require `-https`; `SecureString` fails closed without `ExchangeSessionKey`; control sockets and bookmark files enforce `0700` dirs / `0600` files with atomic temp+sync+rename.
+- **Findings:**
+  - **R6.1 (Medium) — PSRP `RunspacePool` session key zeroing on `Close`:** [psrp/runspace.go](../psrp/runspace.go) `(*RunspacePool).Close` does not zero `p.sessionKey` (and `p.rsaKey`) bytes on close. Clearing `clear(p.sessionKey)` and `p.sessionKey = nil` in `Close()` reduces in-memory key lifetime.
+  - **R6.2 (Medium) — WS-Man HTTP response body upper bound:** [wsman/client.go](../wsman/client.go) relies on `winrm.Client.DoSOAP` (`http.go` / `kerberos_session.go`) to read response bodies; verify and enforce an explicit maximum SOAP response size cap (`io.LimitReader`) proportional to `MaxEnvelopeSize` so a malicious/compromised server cannot OOM the client on `Receive`/`Pull`.
+  - **R6.3 (Low) — `eventing.Subscribe` `RawQueryListXML` validation:** When callers supply `RawQueryListXML`, `eventing` embeds it verbatim via `SetRawContent` without verifying well-formed XML first; validating with a lightweight `xml.Decoder` pass prevents malformed SOAP bodies.
+
+---
+
+### Post-Expansion Refactoring Roadmap (Phases 6–8)
+
+#### Phase 6: Security & Resource Hygiene (`R6.1`, `R6.2`, `R6.3`, `R2.1`, `R1.2`)
+- **Goal:** Close remaining defense-in-depth gaps and remove dead/duplicated transport helpers.
+- **Tasks:**
+  1. Zero `p.sessionKey` and `p.rsaKey` in `(*psrp.RunspacePool).Close`.
+  2. Enforce a bounded response body limit on SOAP responses in `http.go` / `kerberos_session.go` (configurable or derived from `EnvelopeSize` with safe headroom).
+  3. Validate `SubscribeOptions.RawQueryListXML` is well-formed XML before embedding in `<w:Filter>`.
+  4. Promote `wsman.IsOperationTimeout(err)` and remove duplicated helpers from `psrp/wsman_transport.go` and `eventing/client.go`.
+  5. Remove unused `winrmError` in `error.go`; clean up test-only `errcheck` findings in `cmd/winrm/*_test.go`.
+- **Verification Gate:** `./scripts/test.sh`, `go build ./...`, `golangci-lint-report --config .golangci.yml` (0 issues), `govulncheck ./...` (0 advisories).
+
+#### Phase 7: Heap Allocation & Wire-Size Optimization (`R5.1`, `R5.2`, `R5.3`)
+- **Goal:** Cut `cimxml` / `soap` / `psrp` heap allocations and serialized XML wire size.
+- **Tasks:**
+  1. Deduplicate inherited `xmlns` declarations in `soap/dom.go` `Element.String()` so child elements don't re-emit parent-declared namespaces.
+  2. Cache struct field metadata per `reflect.Type` in `cimxml/unmarshal.go` (`sync.Map`) and construct `lowerProps` lazily only on case-insensitive misses.
+  3. Replace manual $O(n^2)$ `sortedMapKeys` in `psrp/clixml.go` with `slices.Sort`; add `BenchmarkMarshalDecodeCLIXML` and `BenchmarkParseEventXML`.
+- **Verification Gate:** `BenchmarkQueryInto100Services` shows $\ge 30\%$ reduction in `allocs/op` and `B/op`; all tests, fuzzers, and 0-issue lint gate pass.
+
+#### Phase 8: Maintainability, Test Naming & CLI Sharing (`R1.1`, `R1.3`, `R1.4`, `R3.1`, `R3.2`)
+- **Goal:** Improve long-term navigability, decompose oversized files/functions, and lift CLI coverage.
+- **Tasks:**
+  1. Rename phase-numbered test files (`p1_test.go`..`p4_test.go`, `e1_test.go`..`e2_test.go`, `d1_test.go`..`d3_test.go`, `c1_test.go`..`c3_test.go`) to descriptive component names.
+  2. Split `psrp/clixml.go` (885 LOC) into `clixml_encode.go` and `clixml_decode.go`; replace remaining `psrp/` magic numbers with named constants; modernize `psrp/host.go` with `slices.Backward`.
+  3. Extract shared CLI auth/TLS helpers (`readOptionalFile`, password-file reader, Kerberos decorator) into `internal/cliauth` for `cmd/winrm` and `cmd/winrm-events`, and raise `cmd/winrm-events` coverage above 80%.
+- **Verification Gate:** Full `./scripts/test.sh` (all packages $\ge 80\%$ where practical), `go build ./...`, `golangci-lint-report --config .golangci.yml` (0 issues), `govulncheck ./...` (0 advisories).
