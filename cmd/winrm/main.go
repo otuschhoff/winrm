@@ -57,6 +57,7 @@ type options struct {
 	host, user, auth, realm, krbConfig, ccache, passwordFile string
 	caFile, certFile, keyFile, keytab                        string
 	shell, command, identityHost, workDir, configFile        string
+	configuration                                            string
 	addressFamily, bindAddress, proxyURL, logFile            string
 	escapeChar, controlMaster, controlPath, controlPersist   string
 	controlCommand                                           string
@@ -113,7 +114,8 @@ func registerCoreFlags(flags *flag.FlagSet, o *options, b *flagBindings) {
 	flags.IntVar(&o.port, "port", 0, "alias for -p")
 	flags.BoolVar(&b.disableTTY, "T", false, "disable pseudo-terminal allocation (WinRM always runs without a PTY)")
 	flags.BoolVar(&b.requestTTY, "t", false, "request a pseudo-terminal (unsupported by WinRM)")
-	flags.StringVar(&o.shell, "shell", shellPowerShell, "shell mode: powershell, ps (alias), or cmd")
+	flags.StringVar(&o.shell, "shell", shellPowerShell, "shell mode: powershell, ps (alias), psrp, or cmd")
+	flags.StringVar(&o.configuration, "configuration", "", "PSRP session configuration name (e.g. Microsoft.PowerShell, Microsoft.Exchange, or JEA endpoint)")
 	selectShell := func(enabledMode, disabledMode string) func(string) error {
 		return func(value string) error {
 			enabled, err := strconv.ParseBool(value)
@@ -223,7 +225,8 @@ func recordExplicitFlags(flags *flag.FlagSet, o *options, b *flagBindings) {
 		"auth": "auth", "realm": "realm", "krb-config": "krbconfig", "ccache": "ccache",
 		"i": "keytab", "keytab": "keytab", "sspi": "usesspi", "password-file": "passwordfile",
 		"https": "https", "ca": "cafile", "cert": "certfile", "key": "keyfile",
-		"shell": "shell", "ps": "shell", "cmd": "shell", "workdir": "workingdirectory",
+		"shell": "shell", "ps": "shell", "cmd": "shell", "configuration": "configurationname",
+		"workdir": "workingdirectory",
 		"timeout": "timeout", "b": "bindaddress", "proxy": "proxy",
 		"e": "escapechar", "S": "controlpath",
 	}
@@ -419,8 +422,8 @@ func finalizeShellAndPort(o *options) error {
 	if o.shell == shellPSAlias {
 		o.shell = shellPowerShell
 	}
-	if o.shell != shellCmd && o.shell != shellPowerShell {
-		return errors.New("-shell must be cmd, powershell, or ps")
+	if o.shell != shellCmd && o.shell != shellPowerShell && o.shell != shellPSRP {
+		return errors.New("-shell must be cmd, powershell, ps, or psrp")
 	}
 	if o.port == 0 {
 		o.port = defaultWinRMHTTPPort
@@ -849,6 +852,9 @@ func dispatchClientSession(
 }
 
 func runClientShell(ctx context.Context, client *winrm.Client, o options, stdin io.ReadCloser, stdout, stderr io.Writer, interrupts *interruptHandler) (int, error) {
+	if o.shell == shellPSRP {
+		return runClientPSRP(ctx, client, o, stdin, stdout, stderr, interrupts)
+	}
 	shell, err := client.CreateShellWithOptions(ctx, winrm.ShellOptions{
 		Env:              o.env,
 		WorkingDirectory: o.workDir,

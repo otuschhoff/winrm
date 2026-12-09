@@ -1,0 +1,269 @@
+package psrp
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"math"
+	"sync"
+)
+
+// MS-PSRP §2.2.4 fragment framing constants.
+const (
+	FragmentHeaderLength = 21
+
+	FragmentFlagStart uint8 = 0x01
+	FragmentFlagEnd   uint8 = 0x02
+
+	DefaultMaxFragmentSize  = 32 * 1024
+	DefaultMaxMessageBytes  = 16 << 20 // 16 MiB
+	DefaultMaxFragments     = 4096
+	DefaultMaxPendingObject = 64
+)
+
+// Fragment represents a single MS-PSRP §2.2.4 wire fragment.
+type Fragment struct {
+	ObjectID   uint64
+	FragmentID uint64
+	Flags      uint8
+	Blob       []byte
+}
+
+// MarshalBinary encodes the fragment with its 21-byte big-endian header.
+func (f Fragment) MarshalBinary() ([]byte, error) {
+	if len(f.Blob) > math.MaxUint32 {
+		return nil, fmt.Errorf("fragment blob length %d exceeds uint32", len(f.Blob))
+	}
+	out := make([]byte, FragmentHeaderLength+len(f.Blob))
+	binary.BigEndian.PutUint64(out[0:8], f.ObjectID)
+	binary.BigEndian.PutUint64(out[8:16], f.FragmentID)
+	out[16] = f.Flags
+	binary.BigEndian.PutUint32(out[17:21], uint32(len(f.Blob))) //nolint:gosec // Bounded by math.MaxUint32 check above.
+	copy(out[FragmentHeaderLength:], f.Blob)
+	return out, nil
+}
+
+// Fragmenter splits outbound PSRP messages into MS-PSRP §2.2.4 fragments bounded
+// by maxBlobSize. It is safe for concurrent use.
+type Fragmenter struct {
+	mu           sync.Mutex
+	nextObjectID uint64
+	maxBlobSize  int
+}
+
+// NewFragmenter constructs a Fragmenter with the given maximum blob bytes per fragment.
+// If maxBlobSize <= 0, DefaultMaxFragmentSize is used.
+func NewFragmenter(maxBlobSize int) *Fragmenter {
+	if maxBlobSize <= 0 {
+		maxBlobSize = DefaultMaxFragmentSize
+	}
+	return &Fragmenter{maxBlobSize: maxBlobSize}
+}
+
+// Fragment splits payload into one or more wire-encoded fragments for a single ObjectID.
+func (f *Fragmenter) Fragment(payload []byte) ([][]byte, error) {
+	if f == nil {
+		return nil, errors.New("fragmenter is nil")
+	}
+	f.mu.Lock()
+	f.nextObjectID++
+	objectID := f.nextObjectID
+	maxBlob := f.maxBlobSize
+	f.mu.Unlock()
+
+	if len(payload) == 0 {
+		wire, err := (Fragment{
+			ObjectID:   objectID,
+			FragmentID: 0,
+			Flags:      FragmentFlagStart | FragmentFlagEnd,
+		}).MarshalBinary()
+		if err != nil {
+			return nil, err
+		}
+		return [][]byte{wire}, nil
+	}
+
+	count := (len(payload) + maxBlob - 1) / maxBlob
+	result := make([][]byte, 0, count)
+	for i := range count {
+		start := i * maxBlob
+		end := min(start+maxBlob, len(payload))
+		var flags uint8
+		if i == 0 {
+			flags |= FragmentFlagStart
+		}
+		if i == count-1 {
+			flags |= FragmentFlagEnd
+		}
+		wire, err := (Fragment{
+			ObjectID:   objectID,
+			FragmentID: uint64(i),
+			Flags:      flags,
+			Blob:       payload[start:end],
+		}).MarshalBinary()
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, wire)
+	}
+	return result, nil
+}
+
+type pendingObject struct {
+	nextFragmentID uint64
+	fragmentCount  int
+	buf            []byte
+}
+
+// Defragmenter reassembles inbound MS-PSRP §2.2.4 fragment streams into complete
+// PSRP message payloads while enforcing strict memory and fragment-count bounds.
+type Defragmenter struct {
+	mu               sync.Mutex
+	maxMessageBytes  int
+	maxFragments     int
+	maxPendingObject int
+	pending          map[uint64]*pendingObject
+}
+
+// NewDefragmenter constructs a Defragmenter with the given per-message byte cap.
+// If maxMessageBytes <= 0, DefaultMaxMessageBytes (16 MiB) is used.
+func NewDefragmenter(maxMessageBytes int) *Defragmenter {
+	if maxMessageBytes <= 0 {
+		maxMessageBytes = DefaultMaxMessageBytes
+	}
+	return &Defragmenter{
+		maxMessageBytes:  maxMessageBytes,
+		maxFragments:     DefaultMaxFragments,
+		maxPendingObject: DefaultMaxPendingObject,
+		pending:          make(map[uint64]*pendingObject),
+	}
+}
+
+// Add parses one or more concatenated wire fragments from data and returns any
+// completed message payloads in order of completion.
+func (d *Defragmenter) Add(data []byte) ([][]byte, error) {
+	if d == nil {
+		return nil, errors.New("defragmenter is nil")
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	var completed [][]byte
+	offset := 0
+	for offset < len(data) {
+		frag, nextOffset, err := decodeFragmentAt(data, offset)
+		if err != nil {
+			return nil, err
+		}
+		offset = nextOffset
+
+		msg, done, err := d.appendFragmentLocked(frag)
+		if err != nil {
+			return nil, err
+		}
+		if done {
+			completed = append(completed, msg)
+		}
+	}
+	return completed, nil
+}
+
+func decodeFragmentAt(data []byte, offset int) (Fragment, int, error) {
+	if len(data)-offset < FragmentHeaderLength {
+		return Fragment{}, 0, fmt.Errorf("truncated PSRP fragment header: have %d bytes, need %d", len(data)-offset, FragmentHeaderLength)
+	}
+	hdr := data[offset : offset+FragmentHeaderLength]
+	objectID := binary.BigEndian.Uint64(hdr[0:8])
+	fragmentID := binary.BigEndian.Uint64(hdr[8:16])
+	flags := hdr[16]
+	if flags&^(FragmentFlagStart|FragmentFlagEnd) != 0 {
+		return Fragment{}, 0, fmt.Errorf("invalid PSRP fragment flags 0x%02x", flags)
+	}
+	blobLen := binary.BigEndian.Uint32(hdr[17:21])
+	remaining := len(data) - offset - FragmentHeaderLength
+	if uint64(blobLen) > uint64(remaining) { //nolint:gosec // remaining is non-negative because len(data)-offset >= FragmentHeaderLength.
+		return Fragment{}, 0, fmt.Errorf("truncated PSRP fragment blob: declared %d bytes, have %d", blobLen, remaining)
+	}
+	blobStart := offset + FragmentHeaderLength
+	blobEnd := blobStart + int(blobLen)
+	return Fragment{
+		ObjectID:   objectID,
+		FragmentID: fragmentID,
+		Flags:      flags,
+		Blob:       data[blobStart:blobEnd],
+	}, blobEnd, nil
+}
+
+func (d *Defragmenter) appendFragmentLocked(frag Fragment) ([]byte, bool, error) {
+	isStart := frag.Flags&FragmentFlagStart != 0
+	isEnd := frag.Flags&FragmentFlagEnd != 0
+
+	if isStart && isEnd {
+		if frag.FragmentID != 0 {
+			return nil, false, fmt.Errorf("single-fragment object %d has non-zero fragment ID %d", frag.ObjectID, frag.FragmentID)
+		}
+		if len(frag.Blob) > d.maxMessageBytes {
+			return nil, false, fmt.Errorf("PSRP message size %d exceeds limit %d", len(frag.Blob), d.maxMessageBytes)
+		}
+		if _, exists := d.pending[frag.ObjectID]; exists {
+			return nil, false, fmt.Errorf("duplicate start fragment for object %d", frag.ObjectID)
+		}
+		out := make([]byte, len(frag.Blob))
+		copy(out, frag.Blob)
+		return out, true, nil
+	}
+
+	if isStart {
+		return nil, false, d.startPendingLocked(frag)
+	}
+	return d.continuePendingLocked(frag, isEnd)
+}
+
+func (d *Defragmenter) startPendingLocked(frag Fragment) error {
+	if frag.FragmentID != 0 {
+		return fmt.Errorf("start fragment for object %d has non-zero fragment ID %d", frag.ObjectID, frag.FragmentID)
+	}
+	if _, exists := d.pending[frag.ObjectID]; exists {
+		return fmt.Errorf("duplicate start fragment for object %d", frag.ObjectID)
+	}
+	if len(d.pending) >= d.maxPendingObject {
+		return fmt.Errorf("too many concurrent pending PSRP objects (%d)", len(d.pending))
+	}
+	if len(frag.Blob) > d.maxMessageBytes {
+		return fmt.Errorf("PSRP message size %d exceeds limit %d", len(frag.Blob), d.maxMessageBytes)
+	}
+	buf := make([]byte, len(frag.Blob))
+	copy(buf, frag.Blob)
+	d.pending[frag.ObjectID] = &pendingObject{
+		nextFragmentID: 1,
+		fragmentCount:  1,
+		buf:            buf,
+	}
+	return nil
+}
+
+func (d *Defragmenter) continuePendingLocked(frag Fragment, isEnd bool) ([]byte, bool, error) {
+	entry, ok := d.pending[frag.ObjectID]
+	if !ok {
+		return nil, false, fmt.Errorf("unexpected continuation fragment for unknown object %d", frag.ObjectID)
+	}
+	if frag.FragmentID != entry.nextFragmentID {
+		return nil, false, fmt.Errorf("out-of-order fragment for object %d: got %d, want %d", frag.ObjectID, frag.FragmentID, entry.nextFragmentID)
+	}
+	entry.fragmentCount++
+	if entry.fragmentCount > d.maxFragments {
+		delete(d.pending, frag.ObjectID)
+		return nil, false, fmt.Errorf("PSRP object %d exceeds max fragment count %d", frag.ObjectID, d.maxFragments)
+	}
+	if len(entry.buf)+len(frag.Blob) > d.maxMessageBytes {
+		delete(d.pending, frag.ObjectID)
+		return nil, false, fmt.Errorf("PSRP object %d exceeds max message size %d", frag.ObjectID, d.maxMessageBytes)
+	}
+	entry.buf = append(entry.buf, frag.Blob...)
+	entry.nextFragmentID++
+	if isEnd {
+		delete(d.pending, frag.ObjectID)
+		return entry.buf, true, nil
+	}
+	return nil, false, nil
+}

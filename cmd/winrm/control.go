@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/otuschhoff/winrm"
+	"github.com/otuschhoff/winrm/psrp"
+	"github.com/otuschhoff/winrm/wsman"
 )
 
 const (
@@ -24,12 +26,14 @@ const (
 )
 
 type controlMsg struct {
-	Type        string            `json:"type"`
-	Command     string            `json:"command,omitempty"`
-	Env         map[string]string `json:"env,omitempty"`
-	WorkDir     string            `json:"workdir,omitempty"`
-	IdleTimeout string            `json:"idle_timeout,omitempty"`
-	Data        []byte            `json:"data,omitempty"`
+	Type          string            `json:"type"`
+	Shell         string            `json:"shell,omitempty"`
+	Configuration string            `json:"configuration,omitempty"`
+	Command       string            `json:"command,omitempty"`
+	Env           map[string]string `json:"env,omitempty"`
+	WorkDir       string            `json:"workdir,omitempty"`
+	IdleTimeout   string            `json:"idle_timeout,omitempty"`
+	Data          []byte            `json:"data,omitempty"`
 }
 
 type controlReply struct {
@@ -57,6 +61,7 @@ type controlMasterServer struct {
 	mu         sync.Mutex
 	active     int
 	idleTimer  *time.Timer
+	psrpPools  map[string]*psrp.RunspacePool
 }
 
 func startControlMaster(ctx context.Context, client *winrm.Client, o options, socketPath string) (*controlMasterServer, error) {
@@ -93,6 +98,7 @@ func startControlMaster(ctx context.Context, client *winrm.Client, o options, so
 		persist:    persist,
 		listener:   listener,
 		ctx:        masterCtx,
+		psrpPools:  make(map[string]*psrp.RunspacePool),
 		cancel:     cancel,
 	}
 	go func() {
@@ -155,7 +161,17 @@ func (s *controlMasterServer) stop() {
 		if s.idleTimer != nil {
 			s.idleTimer.Stop()
 		}
+		pools := make([]*psrp.RunspacePool, 0, len(s.psrpPools))
+		for k, p := range s.psrpPools {
+			pools = append(pools, p)
+			delete(s.psrpPools, k)
+		}
 		s.mu.Unlock()
+		closeCtx, closeCancel := context.WithTimeout(context.Background(), controlDialTimeout)
+		for _, p := range pools {
+			_ = p.Close(closeCtx)
+		}
+		closeCancel()
 		s.cancel()
 		_ = s.listener.Close()
 		_ = os.Remove(s.socketPath)
@@ -222,6 +238,11 @@ func (s *controlMasterServer) handleConn(conn net.Conn) {
 		_ = send(controlReply{Type: "ok", PID: os.Getpid()})
 		go s.stop()
 	case "exec":
+		if msg.Shell == shellPSRP {
+			s.handlePSRPExec(msg, dec, send)
+			return
+		}
+
 		s.handleExec(msg, dec, send)
 	default:
 		_ = send(controlReply{Type: "error", Message: fmt.Sprintf("unsupported control message %q", msg.Type)})
@@ -258,6 +279,66 @@ func (s *controlMasterServer) handleExec(msg controlMsg, dec *json.Decoder, send
 	stdoutW := &controlStreamWriter{streamType: "stdout", send: send}
 	stderrW := &controlStreamWriter{streamType: "stderr", send: send}
 	code, runErr := streamCommand(execCtx, cmd, stdinR, stdoutW, stderrW)
+	errMsg := ""
+	if runErr != nil {
+		errMsg = runErr.Error()
+	}
+	_ = send(controlReply{Type: "exit", Code: code, Message: errMsg})
+}
+
+func (s *controlMasterServer) getOrOpenPSRPPool(ctx context.Context, cfgName string) (*psrp.RunspacePool, error) {
+	key := strings.TrimSpace(cfgName)
+	if key == "" {
+		key = psrp.DefaultConfiguration
+	}
+	s.mu.Lock()
+	if existing, ok := s.psrpPools[key]; ok && existing.State() == psrp.RunspacePoolOpened {
+		s.mu.Unlock()
+		return existing, nil
+	}
+	s.mu.Unlock()
+
+	pool, err := psrp.OpenRunspacePool(ctx, wsman.NewClient(s.client), psrp.PoolOptions{
+		ConfigurationName: key,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("open pooled PSRP runspace pool %q: %w", key, err)
+	}
+	s.mu.Lock()
+	if existing, ok := s.psrpPools[key]; ok && existing.State() == psrp.RunspacePoolOpened {
+		s.mu.Unlock()
+		_ = pool.Close(context.WithoutCancel(ctx))
+		return existing, nil
+	}
+	s.psrpPools[key] = pool
+	s.mu.Unlock()
+	return pool, nil
+}
+
+func (s *controlMasterServer) handlePSRPExec(msg controlMsg, dec *json.Decoder, send func(controlReply) error) {
+	execCtx, cancel := context.WithCancel(s.ctx)
+	defer cancel()
+
+	pool, err := s.getOrOpenPSRPPool(execCtx, msg.Configuration)
+	if err != nil {
+		_ = send(controlReply{Type: "exit", Code: exitCodeGeneral, Message: err.Error()})
+		return
+	}
+
+	stdinR, stdinW := io.Pipe()
+	go pumpControlClientInput(execCtx, dec, stdinW, func(context.Context) error {
+		cancel()
+		return nil
+	}, cancel)
+
+	stdoutW := &controlStreamWriter{streamType: "stdout", send: send}
+	stderrW := &controlStreamWriter{streamType: "stderr", send: send}
+	code, runErr := runPSRPSession(execCtx, pool, options{
+		shell:         shellPSRP,
+		configuration: msg.Configuration,
+		command:       msg.Command,
+		escapeChar:    "none",
+	}, stdinR, stdoutW, stderrW, nil)
 	errMsg := ""
 	if runErr != nil {
 		errMsg = runErr.Error()
@@ -389,12 +470,18 @@ func runViaControlSocket(
 		return nil
 	}
 
+	cmdStr := shellCommand(o)
+	if o.shell == shellPSRP {
+		cmdStr = o.command
+	}
 	if err := send(controlMsg{
-		Type:        "exec",
-		Command:     shellCommand(o),
-		Env:         o.env,
-		WorkDir:     o.workDir,
-		IdleTimeout: shellIdleTimeout(o),
+		Type:          "exec",
+		Shell:         o.shell,
+		Configuration: o.configuration,
+		Command:       cmdStr,
+		Env:           o.env,
+		WorkDir:       o.workDir,
+		IdleTimeout:   shellIdleTimeout(o),
 	}); err != nil {
 		return exitCodeGeneral, err
 	}

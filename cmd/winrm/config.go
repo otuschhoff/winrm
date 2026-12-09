@@ -241,6 +241,8 @@ func applyCoreOption(o *options, key, value string) (bool, error) {
 		o.connectTimeout = d
 	case "shell":
 		o.shell = value
+	case "configurationname":
+		o.configuration = value
 	case "workingdirectory":
 		o.workDir = value
 	case "setenv":
@@ -435,6 +437,7 @@ func printEffectiveConfig(w io.Writer, o options) error {
 		fmt.Sprintf("usesspi %t", o.useSSPI),
 		"cafile " + o.caFile,
 		"certfile " + o.certFile,
+		"configurationname " + o.configuration,
 		"keyfile " + o.keyFile,
 		"shell " + o.shell,
 		"workingdirectory " + o.workDir,
