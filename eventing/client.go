@@ -12,7 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/otuschhoff/winrm"
 	"github.com/otuschhoff/winrm/soap"
 	"github.com/otuschhoff/winrm/wsman"
 )
@@ -25,8 +24,7 @@ const (
 	defaultPullTimeout       = 30 * time.Second
 	autoRenewDivisor         = 3
 
-	wsmanCodeOperationTimeout = "2150858793"
-	maxPullParseDepth         = 128
+	maxPullParseDepth = 128
 )
 
 // SubscribeOptions configures a Pull-mode Windows Event Log subscription.
@@ -210,7 +208,7 @@ func (s *Subscription) Pull(ctx context.Context) (*EventBatch, error) {
 	bodyXML := buildEventPullBody(enumCtx, s.maxElements, s.pullTimeout)
 	resp, err := s.ws.Call(ctx, reqOpts, bodyXML)
 	if err != nil {
-		if isOperationTimeoutFault(err) {
+		if wsman.IsOperationTimeout(err) {
 			return &EventBatch{Bookmark: s.Bookmark(), Heartbeat: true}, nil
 		}
 		return nil, fmt.Errorf("WS-Eventing Pull: %w", err)
@@ -404,9 +402,32 @@ func (s *Subscription) baseRequestOptions(action string) wsman.RequestOptions {
 
 func resolveQueryListXML(opts SubscribeOptions) (string, error) {
 	if raw := strings.TrimSpace(opts.RawQueryListXML); raw != "" {
+		if err := validateWellFormedXML(raw); err != nil {
+			return "", fmt.Errorf("invalid RawQueryListXML: %w", err)
+		}
 		return raw, nil
 	}
 	return BuildQueryList(opts.Queries)
+}
+
+func validateWellFormedXML(raw string) error {
+	dec := xml.NewDecoder(strings.NewReader(raw))
+	hasElement := false
+	for {
+		tok, err := dec.Token()
+		if errors.Is(err, io.EOF) {
+			if !hasElement {
+				return errors.New("XML document contains no elements")
+			}
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("decode XML: %w", err)
+		}
+		if _, ok := tok.(xml.StartElement); ok {
+			hasElement = true
+		}
+	}
 }
 
 func normalizeSubscribeOptions(opts SubscribeOptions) SubscribeOptions {
@@ -797,12 +818,4 @@ func durationUnit(unit byte, val float64) time.Duration {
 	default:
 		return time.Duration(val * float64(time.Second))
 	}
-}
-
-func isOperationTimeoutFault(err error) bool {
-	var fault *winrm.SOAPFaultError
-	if !errors.As(err, &fault) {
-		return false
-	}
-	return fault.WSManCode == wsmanCodeOperationTimeout || strings.Contains(fault.Subcode, "TimedOut")
 }

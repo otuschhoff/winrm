@@ -59,8 +59,8 @@ func TestPipedAndSingleCommandInputNotInteractive(t *testing.T) {
 
 func TestTerminalStreamCanCloseWhileReadBlocks(t *testing.T) {
 	source, writer := io.Pipe()
-	defer source.Close()
-	defer writer.Close()
+	defer func() { _ = source.Close() }()
+	defer func() { _ = writer.Close() }()
 	input := terminalStreamInput(source)
 	done := make(chan error, 1)
 	go func() {

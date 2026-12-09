@@ -212,7 +212,7 @@ func TestClientOperationTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 	if client.Timeout != "PT1S" {
 		t.Fatalf("interactive operation timeout=%q", client.Timeout)
 	}
@@ -309,11 +309,11 @@ func (w notificationWriter) Write(p []byte) (int, error) {
 
 func TestStreamOutputBeforeInputEOF(t *testing.T) {
 	input, inputWriter := io.Pipe()
-	defer inputWriter.Close()
+	defer func() { _ = inputWriter.Close() }()
 	remoteInput, remoteInputWriter := io.Pipe()
-	defer remoteInput.Close()
+	defer func() { _ = remoteInput.Close() }()
 	remoteOutput, remoteOutputWriter := io.Pipe()
-	defer remoteOutput.Close()
+	defer func() { _ = remoteOutput.Close() }()
 	finished := make(chan struct{})
 	var finishOnce sync.Once
 	finish := func() error {
@@ -353,7 +353,7 @@ func TestStreamOutputBeforeInputEOF(t *testing.T) {
 
 func TestStreamEOFAndExitCode(t *testing.T) {
 	remoteInput, remoteInputWriter := io.Pipe()
-	defer remoteInput.Close()
+	defer func() { _ = remoteInput.Close() }()
 	finished := make(chan struct{})
 	var received string
 	go func() {
@@ -373,7 +373,7 @@ func TestStreamEOFAndExitCode(t *testing.T) {
 func TestStreamCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	input, inputWriter := io.Pipe()
-	defer inputWriter.Close()
+	defer func() { _ = inputWriter.Close() }()
 	finished := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {

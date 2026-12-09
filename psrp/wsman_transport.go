@@ -10,7 +10,6 @@ import (
 	"io"
 	"strings"
 
-	"github.com/otuschhoff/winrm"
 	"github.com/otuschhoff/winrm/wsman"
 )
 
@@ -31,8 +30,6 @@ const (
 	signalTerminate = "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/signal/powershell_terminate"
 
 	commandStateDoneSuffix = "/CommandState/Done"
-
-	wsmanCodeOperationTimeout = "2150858793"
 
 	// soapEnvelopeOverhead reserves space for SOAP headers/body around base64 fragments.
 	soapEnvelopeOverhead = 4096
@@ -198,7 +195,7 @@ func (s *wsmanShell) receive(ctx context.Context, commandID string) (*receiveRes
 		Selectors:   []wsman.Selector{{Name: "ShellId", Value: s.shellID}},
 	}, body.Bytes())
 	if err != nil {
-		if isOperationTimeoutFault(err) {
+		if wsman.IsOperationTimeout(err) {
 			return &receiveResult{}, nil
 		}
 		return nil, fmt.Errorf("receive PSRP output: %w", err)
@@ -227,14 +224,6 @@ func (s *wsmanShell) signal(ctx context.Context, commandID, code string) error {
 		return fmt.Errorf("signal PSRP command %s: %w", commandID, err)
 	}
 	return nil
-}
-
-func isOperationTimeoutFault(err error) bool {
-	var fault *winrm.SOAPFaultError
-	if !errors.As(err, &fault) {
-		return false
-	}
-	return fault.WSManCode == wsmanCodeOperationTimeout || strings.Contains(fault.Subcode, "TimedOut")
 }
 
 func extractShellID(body []byte) (string, error) {

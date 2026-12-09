@@ -234,6 +234,27 @@ func TestClientCRUDAndInvoke(t *testing.T) {
 	}
 }
 
+func TestIsOperationTimeoutAndResponseSizeCap(t *testing.T) {
+	if !IsOperationTimeout(&winrm.SOAPFaultError{WSManCode: CodeOperationTimeout}) {
+		t.Fatal("expected IsOperationTimeout true for WSManCode 2150858793")
+	}
+	if !IsOperationTimeout(&winrm.SOAPFaultError{Subcode: "w:TimedOut"}) {
+		t.Fatal("expected IsOperationTimeout true for w:TimedOut subcode")
+	}
+	if IsOperationTimeout(&winrm.SOAPFaultError{WSManCode: "5"}) {
+		t.Fatal("expected IsOperationTimeout false for unrelated fault")
+	}
+
+	// Oversized SOAP response exceeding client EnvelopeSize must be rejected.
+	client, _ := newTestWSManClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/soap+xml;charset=UTF-8")
+		_, _ = io.WriteString(w, strings.Repeat("A", winrm.DefaultParameters.EnvelopeSize+1024))
+	})
+	if _, err := client.Identify(context.Background()); err == nil || !strings.Contains(err.Error(), "exceeds limit") {
+		t.Fatalf("expected response body limit error, got %v", err)
+	}
+}
+
 func FuzzParseEnvelope(f *testing.F) {
 	f.Add(`<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Header/><s:Body><X/></s:Body></s:Envelope>`)
 	f.Add(`<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body/></s:Envelope>`)

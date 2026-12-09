@@ -258,6 +258,20 @@ func TestAutoRenewBeforePull(t *testing.T) {
 	}
 }
 
+func TestResolveRawQueryListXMLValidation(t *testing.T) {
+	if _, err := resolveQueryListXML(SubscribeOptions{RawQueryListXML: "<QueryList><broken"}); err == nil {
+		t.Fatal("expected error for malformed RawQueryListXML")
+	}
+	if _, err := resolveQueryListXML(SubscribeOptions{RawQueryListXML: "plain text only"}); err == nil {
+		t.Fatal("expected error for element-free RawQueryListXML")
+	}
+	valid := `<QueryList><Query Id="0" Path="System"><Select Path="System">*</Select></Query></QueryList>`
+	got, err := resolveQueryListXML(SubscribeOptions{RawQueryListXML: valid})
+	if err != nil || got != valid {
+		t.Fatalf("resolveQueryListXML valid = %q, %v", got, err)
+	}
+}
+
 func FuzzParsePullResponse(f *testing.F) {
 	f.Add([]byte(`<n:PullResponse><n:EnumerationContext>E1</n:EnumerationContext><n:Items><Event><System><EventID>1</EventID></System></Event></n:Items></n:PullResponse>`))
 	f.Add([]byte(`<n:PullResponse><n:EndOfSequence/></n:PullResponse>`))

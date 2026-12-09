@@ -31,8 +31,19 @@ const (
 	ActionUnsubscribe     = "http://schemas.xmlsoap.org/ws/2004/08/eventing/Unsubscribe"
 	ActionFault           = "http://schemas.dmtf.org/wbem/wsman/1/wsman/fault"
 	AddressAnonymous      = "http://schemas.xmlsoap.org/ws/2004/08/addressing/role/anonymous"
+	CodeOperationTimeout  = "2150858793"
 	maxEnvelopeParseDepth = 256
 )
+
+// IsOperationTimeout reports whether err is (or wraps) a WS-Management
+// OperationTimeout SOAP fault (WSManCode 2150858793 or Subcode TimedOut).
+func IsOperationTimeout(err error) bool {
+	var fault *winrm.SOAPFaultError
+	if !errors.As(err, &fault) {
+		return false
+	}
+	return fault.WSManCode == CodeOperationTimeout || strings.Contains(fault.Subcode, "TimedOut")
+}
 
 // Response represents a parsed WS-Management SOAP 1.2 response envelope.
 type Response struct {

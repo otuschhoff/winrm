@@ -103,7 +103,7 @@ func TestIPKerberosIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 	transport, ok := client.TransportDecorator().(*winrm.ClientKerberos)
 	if !ok || transport.SPN != "HTTP/win-host-47.example.com" || o.host != "192.0.2.47" {
 		t.Fatal("Kerberos did not use hostname SPN while preserving the IP target")

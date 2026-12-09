@@ -100,6 +100,22 @@ func TestExchangeSessionKeyAndSecureString(t *testing.T) {
 	if roundTrip != secret {
 		t.Fatalf("DecryptSecureString = %q, want %q", roundTrip, secret)
 	}
+
+	// Verify Close zeroes the in-memory session key bytes and clears HasSessionKey.
+	pool.mu.Lock()
+	keyRef := pool.sessionKey
+	pool.mu.Unlock()
+	if closeErr := pool.Close(context.Background()); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	if pool.HasSessionKey() {
+		t.Fatal("expected HasSessionKey() == false after Close")
+	}
+	for i, b := range keyRef {
+		if b != 0 {
+			t.Fatalf("sessionKey byte %d was not zeroed on Close: 0x%02x", i, b)
+		}
+	}
 }
 
 func encryptReceivedPublicKey(t *testing.T, msgs []*Message, sessionKey []byte) (string, bool) {

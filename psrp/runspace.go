@@ -139,6 +139,9 @@ func (p *RunspacePool) Close(ctx context.Context) error {
 	err := p.shell.delete(ctx)
 
 	p.mu.Lock()
+	clear(p.sessionKey)
+	p.sessionKey = nil
+	p.rsaKey = nil
 	p.state = RunspacePoolClosed
 	p.mu.Unlock()
 	return err
