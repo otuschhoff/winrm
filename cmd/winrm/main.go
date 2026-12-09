@@ -21,6 +21,7 @@ import (
 	"github.com/otuschhoff/gokrb5/v8/config"
 
 	"github.com/otuschhoff/winrm"
+	"github.com/otuschhoff/winrm/eventing"
 	"github.com/otuschhoff/winrm/internal/cliauth"
 )
 
@@ -60,18 +61,25 @@ type options struct {
 	caFile, certFile, keyFile, keytab                        string
 	shell, command, identityHost, workDir, configFile        string
 	configuration, path                                      string
+	cimNamespace, cimOp, cimClass, cimMethod, cimFormat      string
+	eventChannel, eventXPath, eventBookmarkFile              string
+	eventContentFormat, eventLocale                          string
 	addressFamily, bindAddress, proxyURL, logFile            string
 	escapeChar, controlMaster, controlPath, controlPersist   string
 	controlCommand                                           string
 	env                                                      map[string]string
 	psrpParams                                               map[string]string
+	cimKeys                                                  map[string]string
 	port                                                     int
 	verbosity                                                int
 	serverAliveCountMax                                      int
+	eventMaxEvents, eventMaxElements                         int
 	https, useSSPI, batchMode, quiet, redirectNull           bool
 	showVersion, showConfig, noCommand                       bool
 	listCommands, cmdletMode, rawOutput                      bool
+	eventFromStart, eventOnce                                bool
 	timeout, connectTimeout, serverAliveInterval             time.Duration
+	eventExpires, eventHeartbeat, eventPullTimeout           time.Duration
 }
 
 type stringListFlag []string
@@ -92,6 +100,7 @@ type flagBindings struct {
 	optionSpecs  stringListFlag
 	envSpecs     stringListFlag
 	paramSpecs   stringListFlag
+	keySpecs     stringListFlag
 	parseOutput  bytes.Buffer
 	explicitKeys map[string]bool
 }
@@ -99,10 +108,16 @@ type flagBindings struct {
 func defaultShellForProgram(progName string) string {
 	normalized := strings.ReplaceAll(progName, `\`, "/")
 	base := strings.ToLower(strings.TrimSuffix(filepath.Base(normalized), ".exe"))
-	if base == "pssh" || base == shellPSRP {
+	switch base {
+	case "pssh", shellPSRP:
 		return shellPSRP
+	case "cimsh", "winrm-cim":
+		return shellCIM
+	case "winev", "winrm-events":
+		return shellEvents
+	default:
+		return shellPowerShell
 	}
-	return shellPowerShell
 }
 
 func newOptionFlagSet(o *options, b *flagBindings, defaultShell string) *flag.FlagSet {
@@ -115,9 +130,25 @@ func newOptionFlagSet(o *options, b *flagBindings, defaultShell string) *flag.Fl
 		flags.PrintDefaults()
 	}
 	registerCoreFlags(flags, o, b, defaultShell)
+	registerEventFlags(flags, o)
 	registerAuthAndNetFlags(flags, o, b)
 	registerSessionAndControlFlags(flags, o, b)
 	return flags
+}
+
+func registerEventFlags(flags *flag.FlagSet, o *options) {
+	flags.StringVar(&o.eventChannel, "channel", "", "Windows Event Log channel (default System, requires -shell events or winev)")
+	flags.StringVar(&o.eventXPath, "xpath", "", "MS-EVEN6 XPath filter selector (default *)")
+	flags.StringVar(&o.eventBookmarkFile, "bookmark-file", "", "path to persist and resume MS-EVEN6 BookmarkList XML")
+	flags.BoolVar(&o.eventFromStart, "from-start", false, "read existing events from start/bookmark (ReadExistingEvents)")
+	flags.BoolVar(&o.eventOnce, "once", false, "exit after first non-empty event batch or heartbeat")
+	flags.IntVar(&o.eventMaxEvents, "max-events", 0, "stop after printing N events (0 = unlimited)")
+	flags.IntVar(&o.eventMaxElements, "max-elements", 0, "maximum events requested per Pull batch (default 100)")
+	flags.StringVar(&o.eventContentFormat, "content-format", "", "WS-Eventing ContentFormat: RenderedText (default) or Events")
+	flags.StringVar(&o.eventLocale, "locale", "", "locale for RenderedText event messages (default en-US)")
+	flags.DurationVar(&o.eventExpires, "expires", 0, "event subscription lease duration (default 10m)")
+	flags.DurationVar(&o.eventHeartbeat, "heartbeat", 0, "event subscription heartbeat interval (default 60s)")
+	flags.DurationVar(&o.eventPullTimeout, "pull-timeout", 0, "per-Pull MaxTime duration (default 30s)")
 }
 
 func registerCoreFlags(flags *flag.FlagSet, o *options, b *flagBindings, defaultShell string) {
@@ -128,13 +159,19 @@ func registerCoreFlags(flags *flag.FlagSet, o *options, b *flagBindings, default
 	flags.IntVar(&o.port, "port", 0, "alias for -p")
 	flags.BoolVar(&b.disableTTY, "T", false, "disable pseudo-terminal allocation (WinRM always runs without a PTY)")
 	flags.BoolVar(&b.requestTTY, "t", false, "request a pseudo-terminal (unsupported by WinRM)")
-	flags.StringVar(&o.shell, "shell", defaultShell, "shell mode: powershell, ps (alias), psrp, or cmd")
+	flags.StringVar(&o.shell, "shell", defaultShell, "shell mode: powershell, ps (alias), psrp, cim, events, or cmd")
 	flags.StringVar(&o.configuration, "configuration", "", "PSRP session configuration name (e.g. Microsoft.PowerShell, Microsoft.Exchange, or JEA endpoint)")
 	flags.StringVar(&o.path, "path", "", "WinRM HTTP endpoint path (default /wsman, e.g. /PowerShell for Exchange)")
 	flags.BoolVar(&o.listCommands, "list-commands", false, "list remote commands via PSRP GetCommandMetadata (requires -shell psrp)")
 	flags.BoolVar(&o.cmdletMode, "cmdlet", false, "invoke command as a structured PSRP cmdlet instead of a script (for JEA NoLanguage endpoints)")
-	flags.Var(&b.paramSpecs, "param", "structured PSRP cmdlet parameter NAME=VALUE (repeatable, requires -cmdlet)")
+	flags.Var(&b.paramSpecs, "param", "parameter NAME=VALUE for PSRP -cmdlet or CIM -op invoke (repeatable)")
 	flags.BoolVar(&o.rawOutput, "raw", false, "disable automatic Out-String formatting for PSRP scripts")
+	flags.StringVar(&o.cimNamespace, "namespace", "", "CIM/WMI namespace (default root/cimv2, requires -shell cim or cimsh)")
+	flags.StringVar(&o.cimOp, "op", "", "CIM operation: query, enumerate, get, invoke, dsc-test, or dsc-status")
+	flags.StringVar(&o.cimClass, "class", "", "CIM class name (for -op enumerate, get, invoke)")
+	flags.StringVar(&o.cimMethod, "method", "", "CIM method name (for -op invoke)")
+	flags.Var(&b.keySpecs, "key-selector", "CIM instance key selector KEY=VALUE (repeatable, for -op get or invoke)")
+	flags.StringVar(&o.cimFormat, "format", "", "output format: json or text (cim); text, json, or xml (events)")
 	selectShell := func(enabledMode, disabledMode string) func(string) error {
 		return func(value string) error {
 			enabled, err := strconv.ParseBool(value)
@@ -234,7 +271,7 @@ func parseOptionsForProgram(progName string, args []string, stderr io.Writer) (o
 	if b.requestTTY {
 		return o, errors.New("-t is unsupported: WinRM does not provide a pseudo-terminal; use -T or omit -t")
 	}
-	if defaultShell == shellPSRP {
+	if defaultShell == shellPSRP || defaultShell == shellCIM || defaultShell == shellEvents {
 		b.explicitKeys["shell"] = true
 	}
 	recordExplicitFlags(flags, &o, b)
@@ -257,7 +294,7 @@ func recordExplicitFlags(flags *flag.FlagSet, o *options, b *flagBindings) {
 		"i": "keytab", "keytab": "keytab", "sspi": "usesspi", "password-file": "passwordfile",
 		"https": "https", "ca": "cafile", "cert": "certfile", "key": "keyfile",
 		"shell": "shell", "ps": "shell", "cmd": "shell", "configuration": "configurationname",
-		"path": "path", "workdir": "workingdirectory",
+		"path": "path", "namespace": "namespace", "workdir": "workingdirectory",
 		"timeout": "timeout", "b": "bindaddress", "proxy": "proxy",
 		"e": "escapechar", "S": "controlpath",
 	}
@@ -283,15 +320,8 @@ func applyConfigAndOptions(o *options, b *flagBindings) error {
 	if b.forceIPv4 && b.forceIPv6 {
 		return errors.New("choose either -4 or -6, not both")
 	}
-	for _, spec := range b.envSpecs {
-		if err := addEnvPair(o, spec); err != nil {
-			return err
-		}
-	}
-	for _, spec := range b.paramSpecs {
-		if err := addPSRPParamPair(o, spec); err != nil {
-			return err
-		}
+	if err := applyKeyValueSpecs(o, b); err != nil {
+		return err
 	}
 	if err := applyCLIOptionSpecs(o, b.optionSpecs, b.explicitKeys); err != nil {
 		return err
@@ -302,6 +332,25 @@ func applyConfigAndOptions(o *options, b *flagBindings) error {
 	}
 	if len(blocks) > 0 && o.host != "" {
 		if err := applyConfigBlocks(o, b.explicitKeys, o.host, blocks); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func applyKeyValueSpecs(o *options, b *flagBindings) error {
+	for _, spec := range b.envSpecs {
+		if err := addEnvPair(o, spec); err != nil {
+			return err
+		}
+	}
+	for _, spec := range b.paramSpecs {
+		if err := addPSRPParamPair(o, spec); err != nil {
+			return err
+		}
+	}
+	for _, spec := range b.keySpecs {
+		if err := addCIMKeyPair(o, spec); err != nil {
 			return err
 		}
 	}
@@ -351,18 +400,104 @@ func validateExtendedOptions(o *options) error {
 	if o.noCommand && o.controlMaster == controlMasterNo {
 		return errors.New("-N requires ControlMaster (-M or -o ControlMaster=yes)")
 	}
-	return validatePSRPOptions(o)
+	return validateShellModeOptions(o)
+}
+
+func validateShellModeOptions(o *options) error {
+	if err := validatePSRPOptions(o); err != nil {
+		return err
+	}
+	if err := validateCIMOptions(o); err != nil {
+		return err
+	}
+	return validateEventOptions(o)
 }
 
 func validatePSRPOptions(o *options) error {
-	if (o.listCommands || o.cmdletMode || len(o.psrpParams) > 0) && o.shell != shellPSRP {
-		return errors.New("-list-commands, -cmdlet, and -param require -shell psrp (or invoking via pssh/psrp symlink)")
+	if (o.listCommands || o.cmdletMode) && o.shell != shellPSRP {
+		return errors.New("-list-commands and -cmdlet require -shell psrp (or invoking via pssh/psrp symlink)")
 	}
-	if len(o.psrpParams) > 0 && !o.cmdletMode {
-		return errors.New("-param requires -cmdlet")
+	if len(o.psrpParams) > 0 && o.shell != shellPSRP && o.shell != shellCIM {
+		return errors.New("-param requires -shell psrp -cmdlet or -shell cim -op invoke")
+	}
+	if len(o.psrpParams) > 0 && o.shell == shellPSRP && !o.cmdletMode {
+		return errors.New("-param requires -cmdlet in PSRP mode")
 	}
 	if o.cmdletMode && strings.TrimSpace(o.command) == "" {
 		return errors.New("-cmdlet requires a command name")
+	}
+	return nil
+}
+
+func validateCIMOptions(o *options) error {
+	hasCIMFlags := o.cimNamespace != "" || o.cimOp != "" || o.cimClass != "" || o.cimMethod != "" || len(o.cimKeys) > 0
+	if hasCIMFlags && o.shell != shellCIM {
+		return errors.New("-namespace, -op, -class, -method, and -key-selector require -shell cim (or invoking via cimsh symlink)")
+	}
+	if o.cimFormat != "" && o.shell != shellCIM && o.shell != shellEvents {
+		return errors.New("-format requires -shell cim (cimsh) or -shell events (winev)")
+	}
+	if o.shell != shellCIM {
+		return nil
+	}
+	if o.cimFormat != "" {
+		f := strings.ToLower(strings.TrimSpace(o.cimFormat))
+		if f != "json" && f != "text" {
+			return fmt.Errorf("invalid -format %q (use json or text)", o.cimFormat)
+		}
+		o.cimFormat = f
+	}
+	return validateCIMOperation(o)
+}
+
+func validateEventOptions(o *options) error {
+	hasEventFlags := o.eventChannel != "" || o.eventXPath != "" || o.eventBookmarkFile != "" ||
+		o.eventFromStart || o.eventOnce || o.eventMaxEvents != 0 || o.eventMaxElements != 0 ||
+		o.eventContentFormat != "" || o.eventLocale != "" || o.eventExpires != 0 ||
+		o.eventHeartbeat != 0 || o.eventPullTimeout != 0
+	if hasEventFlags && o.shell != shellEvents {
+		return errors.New("-channel, -xpath, -bookmark-file, and other event flags require -shell events (or invoking via winev symlink)")
+	}
+	if o.shell != shellEvents {
+		return nil
+	}
+	if o.cimFormat != "" {
+		f := strings.ToLower(strings.TrimSpace(o.cimFormat))
+		if f != "text" && f != "json" && f != "xml" {
+			return fmt.Errorf("invalid -format %q for events (use text, json, or xml)", o.cimFormat)
+		}
+		o.cimFormat = f
+	}
+	if o.eventContentFormat != "" {
+		cf := eventing.ContentFormat(o.eventContentFormat)
+		if cf != eventing.FormatEvents && cf != eventing.FormatRenderedText {
+			return fmt.Errorf("unsupported -content-format %q (use RenderedText or Events)", o.eventContentFormat)
+		}
+	}
+	return nil
+}
+
+func validateCIMOperation(o *options) error {
+	op := strings.ToLower(strings.TrimSpace(o.cimOp))
+	o.cimOp = op
+	switch op {
+	case "":
+		return nil
+	case "query":
+		if strings.TrimSpace(o.command) == "" {
+			return errors.New("-op query requires a WQL query argument")
+		}
+	case "enumerate", "get":
+		if strings.TrimSpace(o.cimClass) == "" {
+			return fmt.Errorf("-class is required for -op %s", op)
+		}
+	case "invoke":
+		if strings.TrimSpace(o.cimClass) == "" || strings.TrimSpace(o.cimMethod) == "" {
+			return errors.New("-class and -method are required for -op invoke")
+		}
+	case "dsc-test", "dsc-status":
+	default:
+		return fmt.Errorf("unsupported -op %q (use query, enumerate, get, invoke, dsc-test, or dsc-status)", op)
 	}
 	return nil
 }
@@ -471,8 +606,8 @@ func finalizeShellAndPort(o *options) error {
 	if o.shell == shellPSAlias {
 		o.shell = shellPowerShell
 	}
-	if o.shell != shellCmd && o.shell != shellPowerShell && o.shell != shellPSRP {
-		return errors.New("-shell must be cmd, powershell, ps, or psrp")
+	if o.shell != shellCmd && o.shell != shellPowerShell && o.shell != shellPSRP && o.shell != shellCIM && o.shell != shellEvents {
+		return errors.New("-shell must be cmd, powershell, ps, psrp, cim, or events")
 	}
 	if o.port == 0 {
 		o.port = defaultWinRMHTTPPort
@@ -883,8 +1018,13 @@ func dispatchClientSession(
 }
 
 func runClientShell(ctx context.Context, client *winrm.Client, o options, stdin io.ReadCloser, stdout, stderr io.Writer, interrupts *interruptHandler) (int, error) {
-	if o.shell == shellPSRP {
+	switch o.shell {
+	case shellPSRP:
 		return runClientPSRP(ctx, client, o, stdin, stdout, stderr, interrupts)
+	case shellCIM:
+		return runClientCIM(ctx, client, o, stdin, stdout, stderr, interrupts)
+	case shellEvents:
+		return runClientEvents(ctx, client, o, stdout, interrupts)
 	}
 	shell, err := client.CreateShellWithOptions(ctx, winrm.ShellOptions{
 		Env:              o.env,

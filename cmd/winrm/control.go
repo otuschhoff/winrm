@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/otuschhoff/winrm"
+	"github.com/otuschhoff/winrm/cim"
 	"github.com/otuschhoff/winrm/psrp"
 	"github.com/otuschhoff/winrm/wsman"
 )
@@ -26,18 +27,33 @@ const (
 )
 
 type controlMsg struct {
-	Type          string            `json:"type"`
-	Shell         string            `json:"shell,omitempty"`
-	Configuration string            `json:"configuration,omitempty"`
-	Command       string            `json:"command,omitempty"`
-	ListCommands  bool              `json:"list_commands,omitempty"`
-	CmdletMode    bool              `json:"cmdlet_mode,omitempty"`
-	RawOutput     bool              `json:"raw_output,omitempty"`
-	Params        map[string]string `json:"params,omitempty"`
-	Env           map[string]string `json:"env,omitempty"`
-	WorkDir       string            `json:"workdir,omitempty"`
-	IdleTimeout   string            `json:"idle_timeout,omitempty"`
-	Data          []byte            `json:"data,omitempty"`
+	Type               string            `json:"type"`
+	Shell              string            `json:"shell,omitempty"`
+	Configuration      string            `json:"configuration,omitempty"`
+	Command            string            `json:"command,omitempty"`
+	ListCommands       bool              `json:"list_commands,omitempty"`
+	CmdletMode         bool              `json:"cmdlet_mode,omitempty"`
+	RawOutput          bool              `json:"raw_output,omitempty"`
+	Params             map[string]string `json:"params,omitempty"`
+	CIMNamespace       string            `json:"cim_namespace,omitempty"`
+	CIMOp              string            `json:"cim_op,omitempty"`
+	CIMClass           string            `json:"cim_class,omitempty"`
+	CIMMethod          string            `json:"cim_method,omitempty"`
+	CIMFormat          string            `json:"cim_format,omitempty"`
+	CIMKeys            map[string]string `json:"cim_keys,omitempty"`
+	EventChannel       string            `json:"event_channel,omitempty"`
+	EventXPath         string            `json:"event_xpath,omitempty"`
+	EventBookmarkFile  string            `json:"event_bookmark_file,omitempty"`
+	EventContentFormat string            `json:"event_content_format,omitempty"`
+	EventLocale        string            `json:"event_locale,omitempty"`
+	EventFromStart     bool              `json:"event_from_start,omitempty"`
+	EventOnce          bool              `json:"event_once,omitempty"`
+	EventMaxEvents     int               `json:"event_max_events,omitempty"`
+	EventMaxElements   int               `json:"event_max_elements,omitempty"`
+	Env                map[string]string `json:"env,omitempty"`
+	WorkDir            string            `json:"workdir,omitempty"`
+	IdleTimeout        string            `json:"idle_timeout,omitempty"`
+	Data               []byte            `json:"data,omitempty"`
 }
 
 type controlReply struct {
@@ -247,12 +263,16 @@ func (s *controlMasterServer) handleConn(conn net.Conn) {
 		_ = send(controlReply{Type: "ok", PID: os.Getpid()})
 		go s.stop()
 	case "exec":
-		if msg.Shell == shellPSRP {
+		switch msg.Shell {
+		case shellPSRP:
 			s.handlePSRPExec(msg, dec, send)
-			return
+		case shellCIM:
+			s.handleCIMExec(msg, dec, send)
+		case shellEvents:
+			s.handleEventsExec(msg, dec, send)
+		default:
+			s.handleExec(msg, dec, send)
 		}
-
-		s.handleExec(msg, dec, send)
 	default:
 		_ = send(controlReply{Type: "error", Message: fmt.Sprintf("unsupported control message %q", msg.Type)})
 	}
@@ -329,6 +349,9 @@ func (s *controlMasterServer) getOrOpenPSRPPool(ctx context.Context, cfgName str
 }
 
 func (s *controlMasterServer) handlePSRPExec(msg controlMsg, dec *json.Decoder, send func(controlReply) error) {
+	s.trackActive(1)
+	defer s.trackActive(-1)
+
 	execCtx, cancel := context.WithCancel(s.ctx)
 	defer cancel()
 
@@ -361,6 +384,77 @@ func (s *controlMasterServer) handlePSRPExec(msg controlMsg, dec *json.Decoder, 
 		escapeChar:    "none",
 	}, stdinR, stdoutW, stderrW, nil)
 	entry.mu.Unlock()
+	errMsg := ""
+	if runErr != nil {
+		errMsg = runErr.Error()
+	}
+	_ = send(controlReply{Type: "exit", Code: code, Message: errMsg})
+}
+
+func (s *controlMasterServer) handleCIMExec(msg controlMsg, dec *json.Decoder, send func(controlReply) error) {
+	s.trackActive(1)
+	defer s.trackActive(-1)
+
+	execCtx, cancel := context.WithCancel(s.ctx)
+	defer cancel()
+
+	stdinR, stdinW := io.Pipe()
+	go pumpControlClientInput(execCtx, dec, stdinW, func(context.Context) error {
+		cancel()
+		return nil
+	}, cancel)
+
+	stdoutW := &controlStreamWriter{streamType: "stdout", send: send}
+	stderrW := &controlStreamWriter{streamType: "stderr", send: send}
+	code, runErr := runCIMSession(execCtx, cim.NewClient(wsman.NewClient(s.client)), options{
+		host:         s.host,
+		shell:        shellCIM,
+		command:      msg.Command,
+		psrpParams:   msg.Params,
+		cimNamespace: msg.CIMNamespace,
+		cimOp:        msg.CIMOp,
+		cimClass:     msg.CIMClass,
+		cimMethod:    msg.CIMMethod,
+		cimFormat:    msg.CIMFormat,
+		cimKeys:      msg.CIMKeys,
+		escapeChar:   "none",
+	}, stdinR, stdoutW, stderrW, nil)
+	errMsg := ""
+	if runErr != nil {
+		errMsg = runErr.Error()
+	}
+	_ = send(controlReply{Type: "exit", Code: code, Message: errMsg})
+}
+
+func (s *controlMasterServer) handleEventsExec(msg controlMsg, dec *json.Decoder, send func(controlReply) error) {
+	s.trackActive(1)
+	defer s.trackActive(-1)
+
+	execCtx, cancel := context.WithCancel(s.ctx)
+	defer cancel()
+
+	_, stdinW := io.Pipe()
+	go pumpControlClientInput(execCtx, dec, stdinW, func(context.Context) error {
+		cancel()
+		return nil
+	}, cancel)
+
+	stdoutW := &controlStreamWriter{streamType: "stdout", send: send}
+	code, runErr := runClientEvents(execCtx, s.client, options{
+		host:               s.host,
+		shell:              shellEvents,
+		command:            msg.Command,
+		cimFormat:          msg.CIMFormat,
+		eventChannel:       msg.EventChannel,
+		eventXPath:         msg.EventXPath,
+		eventBookmarkFile:  msg.EventBookmarkFile,
+		eventContentFormat: msg.EventContentFormat,
+		eventLocale:        msg.EventLocale,
+		eventFromStart:     msg.EventFromStart,
+		eventOnce:          msg.EventOnce,
+		eventMaxEvents:     msg.EventMaxEvents,
+		eventMaxElements:   msg.EventMaxElements,
+	}, stdoutW, nil)
 	errMsg := ""
 	if runErr != nil {
 		errMsg = runErr.Error()
@@ -493,21 +587,36 @@ func runViaControlSocket(
 	}
 
 	cmdStr := shellCommand(o)
-	if o.shell == shellPSRP {
+	if o.shell == shellPSRP || o.shell == shellCIM || o.shell == shellEvents {
 		cmdStr = o.command
 	}
 	if err := send(controlMsg{
-		Type:          "exec",
-		Shell:         o.shell,
-		Configuration: o.configuration,
-		Command:       cmdStr,
-		ListCommands:  o.listCommands,
-		CmdletMode:    o.cmdletMode,
-		RawOutput:     o.rawOutput,
-		Params:        o.psrpParams,
-		Env:           o.env,
-		WorkDir:       o.workDir,
-		IdleTimeout:   shellIdleTimeout(o),
+		Type:               "exec",
+		Shell:              o.shell,
+		Configuration:      o.configuration,
+		Command:            cmdStr,
+		ListCommands:       o.listCommands,
+		CmdletMode:         o.cmdletMode,
+		RawOutput:          o.rawOutput,
+		Params:             o.psrpParams,
+		CIMNamespace:       o.cimNamespace,
+		CIMOp:              o.cimOp,
+		CIMClass:           o.cimClass,
+		CIMMethod:          o.cimMethod,
+		CIMFormat:          o.cimFormat,
+		CIMKeys:            o.cimKeys,
+		EventChannel:       o.eventChannel,
+		EventXPath:         o.eventXPath,
+		EventBookmarkFile:  o.eventBookmarkFile,
+		EventContentFormat: o.eventContentFormat,
+		EventLocale:        o.eventLocale,
+		EventFromStart:     o.eventFromStart,
+		EventOnce:          o.eventOnce,
+		EventMaxEvents:     o.eventMaxEvents,
+		EventMaxElements:   o.eventMaxElements,
+		Env:                o.env,
+		WorkDir:            o.workDir,
+		IdleTimeout:        shellIdleTimeout(o),
 	}); err != nil {
 		return exitCodeGeneral, err
 	}

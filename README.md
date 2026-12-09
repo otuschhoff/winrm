@@ -267,14 +267,20 @@ bin/winrm -S ~/.winrm/ctrl-%C.sock -shell psrp alex.rivera@win-host-47.example.c
 bin/winrm -S ~/.winrm/ctrl-%C.sock -O exit
 ```
 
-A companion CLI (`cmd/winrm-events`) tails Windows Event Logs over WinRM
-(`MS-EVEN6` / WS-Eventing Pull delivery) with crash-safe bookmark persistence:
+`winrm` also ships BusyBox-style symlink aliases so all protocols share `~/.winrm/config`,
+authentication, TLS/proxy settings, and `ControlMaster` multiplexing:
+
+- `pssh` / `psrp` → defaults to `-shell psrp` (native MS-PSRP interactive shell & cmdlets)
+- `cimsh` / `winrm-cim` → defaults to `-shell cim` (CIM/WMI queries, methods, and interactive REPL)
+- `winev` / `winrm-events` → defaults to `-shell events` (MS-EVEN6 Windows Event Log tailing with crash-safe bookmarks)
 
 ```sh
-go build -o bin/winrm-events ./cmd/winrm-events
-bin/winrm-events -host win-host-47.example.com -user alex.rivera \
+ln -s winrm bin/winev
+ln -s winrm bin/cimsh
+bin/winev alex.rivera@win-host-47.example.com \
   -channel Security -xpath '*[System[(EventID=4624 or EventID=4625)]]' \
   -bookmark-file ~/.winrm/security.bookmark.xml -format json
+bin/cimsh alex.rivera@win-host-47.example.com -op query -wql 'SELECT Name, State FROM Win32_Service'
 ```
 
 ### Protocol Packages
