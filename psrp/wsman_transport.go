@@ -33,6 +33,9 @@ const (
 
 	// soapEnvelopeOverhead reserves space for SOAP headers/body around base64 fragments.
 	soapEnvelopeOverhead = 4096
+	minFragmentBlobSize  = 1024
+	base64RawBytesGroup  = 3
+	base64EncCharsGroup  = 4
 )
 
 type wsmanShell struct {
@@ -72,15 +75,12 @@ func maxFragmentBlobSize(client *wsman.Client) int {
 		return DefaultMaxFragmentSize
 	}
 	// Account for 4/3 base64 expansion plus SOAP envelope overhead.
-	avail := ((client.Base().EnvelopeSize - soapEnvelopeOverhead) * 3) / 4
+	avail := ((client.Base().EnvelopeSize - soapEnvelopeOverhead) * base64RawBytesGroup) / base64EncCharsGroup
 	avail -= FragmentHeaderLength
-	if avail < 1024 {
-		return 1024
+	if avail < minFragmentBlobSize {
+		return minFragmentBlobSize
 	}
-	if avail > DefaultMaxFragmentSize {
-		return DefaultMaxFragmentSize
-	}
-	return avail
+	return min(avail, DefaultMaxFragmentSize)
 }
 
 func openWSMANShell(ctx context.Context, client *wsman.Client, resourceURI string, creationFragments []byte) (*wsmanShell, error) {

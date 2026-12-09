@@ -20,6 +20,7 @@ import (
 	"github.com/otuschhoff/gokrb5/v8/config"
 
 	"github.com/otuschhoff/winrm"
+	"github.com/otuschhoff/winrm/internal/cliauth"
 )
 
 const (
@@ -554,40 +555,21 @@ func shellIdleTimeout(o options) string {
 	return fmt.Sprintf("PT%dS", secs)
 }
 
-func readOptionalFile(path, label string) ([]byte, error) {
-	if path == "" {
-		return nil, nil
-	}
-	data, err := os.ReadFile(path) //nolint:gosec // File path is explicitly configured by user.
-	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", label, err)
-	}
-	return data, nil
-}
-
 func newClient(o options, prompt func() (string, error)) (*winrm.Client, error) {
 	password, err := resolvePassword(o, prompt)
 	if err != nil {
 		return nil, err
 	}
-	ca, err := readOptionalFile(o.caFile, "CA certificate")
+	tlsFiles, err := cliauth.LoadTLSFiles(o.caFile, o.certFile, o.keyFile)
 	if err != nil {
-		return nil, err
-	}
-	cert, err := readOptionalFile(o.certFile, "client certificate")
-	if err != nil {
-		return nil, err
-	}
-	key, err := readOptionalFile(o.keyFile, "client private key")
-	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("load TLS files: %w", err)
 	}
 	dial := buildNetworkDialer(o)
 	proxyFunc, err := buildProxyFunc(o)
 	if err != nil {
 		return nil, err
 	}
-	endpoint := winrm.NewEndpoint(o.host, o.port, o.https, false, ca, cert, key, o.timeout)
+	endpoint := winrm.NewEndpoint(o.host, o.port, o.https, false, tlsFiles.CA, tlsFiles.Cert, tlsFiles.Key, o.timeout)
 	endpoint.TLSServerName = o.identityHost
 	params := *winrm.DefaultParameters
 	// Kerberos serializes requests, so idle Receive calls must yield to stdin.

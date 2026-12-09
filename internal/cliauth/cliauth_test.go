@@ -1,0 +1,72 @@
+package cliauth
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/otuschhoff/winrm"
+)
+
+func TestLoadTLSFilesAndReadPassword(t *testing.T) {
+	dir := t.TempDir()
+	caPath := filepath.Join(dir, "ca.pem")
+	pwPath := filepath.Join(dir, "pw.txt")
+	if err := os.WriteFile(caPath, []byte("CA-DATA"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pwPath, []byte("s3cr3t\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	tlsFiles, err := LoadTLSFiles(caPath, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(tlsFiles.CA) != "CA-DATA" || tlsFiles.Cert != nil || tlsFiles.Key != nil {
+		t.Fatalf("unexpected TLSFiles: %+v", tlsFiles)
+	}
+	if _, err := LoadTLSFiles(filepath.Join(dir, "missing.pem"), "", ""); err == nil {
+		t.Fatal("expected error for missing CA file")
+	}
+
+	pw, err := ReadPassword(pwPath)
+	if err != nil || pw != "s3cr3t" {
+		t.Fatalf("ReadPassword(file) = %q, %v", pw, err)
+	}
+	t.Setenv("WINRM_PASSWORD", "env-pw")
+	pwEnv, err := ReadPassword("")
+	if err != nil || pwEnv != "env-pw" {
+		t.Fatalf("ReadPassword(env) = %q, %v", pwEnv, err)
+	}
+	if _, err := ReadPassword(filepath.Join(dir, "missing.pw")); err == nil {
+		t.Fatal("expected error for missing password file")
+	}
+}
+
+func TestBuildKerberosDecorator(t *testing.T) {
+	dir := t.TempDir()
+	krbPath := filepath.Join(dir, "krb5.conf")
+	if err := os.WriteFile(krbPath, []byte("[libdefaults]\n  default_realm = EXAMPLE.COM\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	tr1 := BuildKerberosDecorator(KerberosOptions{
+		User:      "alice@CORP.LOCAL",
+		Password:  "pw",
+		KrbConfig: krbPath,
+		SPNHost:   "win01.corp.local",
+	})().(*winrm.ClientKerberos)
+	if tr1.Username != "alice" || tr1.Realm != "CORP.LOCAL" || tr1.SPN != "HTTP/win01.corp.local" {
+		t.Fatalf("unexpected ClientKerberos (inline realm): %+v", tr1)
+	}
+
+	tr2 := BuildKerberosDecorator(KerberosOptions{
+		User:      "bob",
+		KrbConfig: krbPath,
+		SPNHost:   "win02.example.com",
+	})().(*winrm.ClientKerberos)
+	if tr2.Username != "bob" || tr2.Realm != "EXAMPLE.COM" || tr2.SPN != "HTTP/win02.example.com" {
+		t.Fatalf("unexpected ClientKerberos (krb5.conf realm): %+v", tr2)
+	}
+}

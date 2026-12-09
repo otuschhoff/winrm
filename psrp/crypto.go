@@ -23,6 +23,8 @@ const (
 	cryptoAPIRSA1Magic    = 0x31415352 // "RSA1" in little-endian
 	cryptoAPIHeaderLength = 20
 	aes256KeyLength       = 32
+	bitsPerByte           = 8
+	utf16UnitBytes        = 2
 )
 
 // MarshalRSAPublicKeyBlob encodes pub in the Windows CryptoAPI PUBLICKEYBLOB
@@ -31,7 +33,7 @@ func MarshalRSAPublicKeyBlob(pub *rsa.PublicKey) ([]byte, error) {
 	if pub == nil || pub.N == nil {
 		return nil, errors.New("RSA public key is nil")
 	}
-	keyBytes := (pub.N.BitLen() + 7) / 8
+	keyBytes := (pub.N.BitLen() + bitsPerByte - 1) / bitsPerByte
 	modBE := pub.N.FillBytes(make([]byte, keyBytes))
 	modLE := reverseBytes(modBE)
 
@@ -41,8 +43,8 @@ func MarshalRSAPublicKeyBlob(pub *rsa.PublicKey) ([]byte, error) {
 	binary.LittleEndian.PutUint16(out[2:4], 0)
 	binary.LittleEndian.PutUint32(out[4:8], cryptoAPICalgRSAKeyX)
 	binary.LittleEndian.PutUint32(out[8:12], cryptoAPIRSA1Magic)
-	binary.LittleEndian.PutUint32(out[12:16], uint32(keyBytes*8)) //nolint:gosec // RSA modulus bit length fits in uint32.
-	binary.LittleEndian.PutUint32(out[16:20], uint32(pub.E))      //nolint:gosec // RSA public exponent fits in uint32.
+	binary.LittleEndian.PutUint32(out[12:16], uint32(keyBytes*bitsPerByte)) //nolint:gosec // RSA modulus bit length fits in uint32.
+	binary.LittleEndian.PutUint32(out[16:20], uint32(pub.E))                //nolint:gosec // RSA public exponent fits in uint32.
 	copy(out[cryptoAPIHeaderLength:], modLE)
 	return out, nil
 }
@@ -59,8 +61,8 @@ func ParseRSAPublicKeyBlob(blob []byte) (*rsa.PublicKey, error) {
 		return nil, fmt.Errorf("unexpected RSA magic 0x%08x", magic)
 	}
 	bitLen := int(binary.LittleEndian.Uint32(blob[12:16]))
-	byteLen := bitLen / 8
-	if bitLen <= 0 || bitLen%8 != 0 || len(blob) < cryptoAPIHeaderLength+byteLen {
+	byteLen := bitLen / bitsPerByte
+	if bitLen <= 0 || bitLen%bitsPerByte != 0 || len(blob) < cryptoAPIHeaderLength+byteLen {
 		return nil, fmt.Errorf("invalid PUBLICKEYBLOB bit length %d", bitLen)
 	}
 	pubExp := int(binary.LittleEndian.Uint32(blob[16:20]))
@@ -271,20 +273,20 @@ func pkcs7Unpad(data []byte, blockSize int) ([]byte, error) {
 
 func encodeUTF16LE(s string) []byte {
 	u16 := utf16.Encode([]rune(s))
-	out := make([]byte, len(u16)*2)
+	out := make([]byte, len(u16)*utf16UnitBytes)
 	for i, code := range u16 {
-		binary.LittleEndian.PutUint16(out[i*2:], code)
+		binary.LittleEndian.PutUint16(out[i*utf16UnitBytes:], code)
 	}
 	return out
 }
 
 func decodeUTF16LE(b []byte) (string, error) {
-	if len(b)%2 != 0 {
+	if len(b)%utf16UnitBytes != 0 {
 		return "", errors.New("odd UTF-16LE byte length")
 	}
-	u16 := make([]uint16, len(b)/2)
+	u16 := make([]uint16, len(b)/utf16UnitBytes)
 	for i := range u16 {
-		u16[i] = binary.LittleEndian.Uint16(b[i*2:])
+		u16[i] = binary.LittleEndian.Uint16(b[i*utf16UnitBytes:])
 	}
 	return string(utf16.Decode(u16)), nil
 }

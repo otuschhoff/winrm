@@ -16,10 +16,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/otuschhoff/gokrb5/v8/config"
-
 	"github.com/otuschhoff/winrm"
 	"github.com/otuschhoff/winrm/eventing"
+	"github.com/otuschhoff/winrm/internal/cliauth"
 	"github.com/otuschhoff/winrm/wsman"
 )
 
@@ -399,27 +398,27 @@ func writeTempBookmark(f *os.File, bookmark string) error {
 }
 
 func buildWinRMClient(o cliOptions) (*winrm.Client, error) {
-	password, err := readPassword(o.passwordFile)
+	password, err := cliauth.ReadPassword(o.passwordFile)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("load password: %w", err)
 	}
-	ca, err := readOptionalFile(o.caFile, "CA cert")
+	tlsFiles, err := cliauth.LoadTLSFiles(o.caFile, o.certFile, o.keyFile)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("load TLS files: %w", err)
 	}
-	cert, err := readOptionalFile(o.certFile, "client cert")
-	if err != nil {
-		return nil, err
-	}
-	key, err := readOptionalFile(o.keyFile, "client key")
-	if err != nil {
-		return nil, err
-	}
-	ep := winrm.NewEndpoint(o.host, o.port, o.https, false, ca, cert, key, o.timeout)
+	ep := winrm.NewEndpoint(o.host, o.port, o.https, false, tlsFiles.CA, tlsFiles.Cert, tlsFiles.Key, o.timeout)
 	params := *winrm.DefaultParameters
 	switch o.auth {
 	case "kerberos":
-		params.TransportDecorator = buildKerberosDecorator(o, password)
+		params.TransportDecorator = cliauth.BuildKerberosDecorator(cliauth.KerberosOptions{
+			User:      o.user,
+			Password:  password,
+			Realm:     o.realm,
+			KrbConfig: o.krbConfig,
+			CCache:    o.ccache,
+			Keytab:    o.keytab,
+			SPNHost:   o.host,
+		})
 	case "cert":
 		params.TransportDecorator = func() winrm.Transporter { return &winrm.ClientAuthRequest{} }
 	}
@@ -428,50 +427,4 @@ func buildWinRMClient(o cliOptions) (*winrm.Client, error) {
 		return nil, fmt.Errorf("initialize WinRM client: %w", err)
 	}
 	return client, nil
-}
-
-func buildKerberosDecorator(o cliOptions, password string) func() winrm.Transporter {
-	username, realm, found := strings.Cut(o.user, "@")
-	if found && o.realm == "" {
-		o.realm = realm
-	}
-	if o.realm == "" {
-		if cfg, err := config.Load(o.krbConfig); err == nil {
-			o.realm = cfg.LibDefaults.DefaultRealm
-		}
-	}
-	return func() winrm.Transporter {
-		return &winrm.ClientKerberos{
-			Username:          username,
-			Password:          password,
-			Realm:             o.realm,
-			KrbConf:           o.krbConfig,
-			KrbCCache:         o.ccache,
-			KrbKeytab:         o.keytab,
-			SPN:               "HTTP/" + o.host,
-			MessageEncryption: winrm.KerberosEncryptionAuto,
-		}
-	}
-}
-
-func readPassword(path string) (string, error) {
-	if strings.TrimSpace(path) != "" {
-		raw, err := os.ReadFile(path) //nolint:gosec // Password file path is explicitly provided by the user.
-		if err != nil {
-			return "", fmt.Errorf("read password file: %w", err)
-		}
-		return strings.TrimRight(string(raw), "\r\n"), nil
-	}
-	return os.Getenv("WINRM_PASSWORD"), nil
-}
-
-func readOptionalFile(path, label string) ([]byte, error) {
-	if strings.TrimSpace(path) == "" {
-		return nil, nil
-	}
-	raw, err := os.ReadFile(path) //nolint:gosec // TLS file path is explicitly provided by the user.
-	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", label, err)
-	}
-	return raw, nil
 }

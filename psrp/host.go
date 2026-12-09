@@ -4,7 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+)
+
+const (
+	promptChoicesParamIndex       = 2
+	promptDefaultChoiceParamIndex = 3
 )
 
 // HostUI defines interactive PowerShell host callbacks invoked when the remote
@@ -99,7 +105,7 @@ func invokePromptForChoice(ctx context.Context, host HostUI, params []any) (any,
 	caption := stringParamAt(params, 0)
 	message := stringParamAt(params, 1)
 	choices := extractChoiceLabels(params)
-	defaultChoice := intParamAt(params, 3)
+	defaultChoice := intParamAt(params, promptDefaultChoiceParamIndex)
 	choice, err := prompter.PromptForChoice(ctx, caption, message, choices, defaultChoice)
 	if err != nil {
 		return nil, fmt.Errorf("host PromptForChoice: %w", err)
@@ -142,11 +148,8 @@ func extractHostParams(call *PSObject) []any {
 }
 
 func lastStringParam(params []any) string {
-	if len(params) == 0 {
-		return ""
-	}
-	for i := len(params) - 1; i >= 0; i-- {
-		if s, ok := params[i].(string); ok {
+	for _, p := range slices.Backward(params) {
+		if s, ok := p.(string); ok {
 			return s
 		}
 	}
@@ -180,10 +183,10 @@ func intParamAt(params []any, idx int) int {
 }
 
 func extractChoiceLabels(params []any) []string {
-	if len(params) <= 2 {
+	if len(params) <= promptChoicesParamIndex {
 		return nil
 	}
-	choicesObj, ok := params[2].(*PSObject)
+	choicesObj, ok := params[promptChoicesParamIndex].(*PSObject)
 	if !ok || choicesObj == nil {
 		return nil
 	}

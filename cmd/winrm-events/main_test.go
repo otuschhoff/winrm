@@ -210,3 +210,100 @@ func TestTailEventsBookmarkPersistenceAndFormats(t *testing.T) {
 		t.Fatalf("expected 3 clean Unsubscribe calls, got %d", unsubCount)
 	}
 }
+
+func TestRunHelpValidationAndBuildClient(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+
+	// -h returns exit code 0 with nil error.
+	code, err := run(context.Background(), []string{"-h"}, &stdout, &stderr)
+	if err != nil || code != 0 {
+		t.Fatalf("run(-h) = %d, %v", code, err)
+	}
+
+	// Missing -host returns exitCodeUsage.
+	code, err = run(context.Background(), []string{}, &stdout, &stderr)
+	if err == nil || code != exitCodeUsage {
+		t.Fatalf("run() = %d, %v (want usage error)", code, err)
+	}
+
+	// Invalid bookmark file returns error from loadBookmarkFile.
+	badBM := filepath.Join(t.TempDir(), "bad.xml")
+	if writeErr := os.WriteFile(badBM, []byte("<NotABookmark/>"), 0o600); writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	if _, bmErr := loadBookmarkFile(badBM); bmErr == nil {
+		t.Fatal("expected error for invalid bookmark file")
+	}
+
+	// Empty bookmark file returns empty string with nil error.
+	emptyBM := filepath.Join(t.TempDir(), "empty.xml")
+	if writeErr := os.WriteFile(emptyBM, []byte("   \n"), 0o600); writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	if bm, bmErr := loadBookmarkFile(emptyBM); bmErr != nil || bm != "" {
+		t.Fatalf("loadBookmarkFile(empty) = %q, %v", bm, bmErr)
+	}
+
+	// buildWinRMClient with basic/https and kerberos modes.
+	cBasic, err := buildWinRMClient(cliOptions{
+		host:    "win.example",
+		port:    5986,
+		https:   true,
+		auth:    "basic",
+		user:    "alice",
+		timeout: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = cBasic.Close()
+
+	krbPath := filepath.Join(t.TempDir(), "krb5.conf")
+	if writeErr := os.WriteFile(krbPath, []byte("[libdefaults]\n  default_realm = EXAMPLE.COM\n"), 0o600); writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	cKrb, err := buildWinRMClient(cliOptions{
+		host:      "win.example",
+		port:      5985,
+		auth:      "kerberos",
+		user:      "alice@EXAMPLE.COM",
+		krbConfig: krbPath,
+		timeout:   5 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = cKrb.Close()
+
+	// Missing password file fails cleanly.
+	if _, err := buildWinRMClient(cliOptions{
+		host:         "win.example",
+		port:         5985,
+		auth:         "kerberos",
+		passwordFile: filepath.Join(t.TempDir(), "missing.pw"),
+		timeout:      5 * time.Second,
+	}); err == nil {
+		t.Fatal("expected error for missing password file")
+	}
+
+	// Missing CA file fails cleanly.
+	if _, err := buildWinRMClient(cliOptions{
+		host:    "win.example",
+		port:    5986,
+		https:   true,
+		auth:    "basic",
+		caFile:  filepath.Join(t.TempDir(), "missing.pem"),
+		timeout: 5 * time.Second,
+	}); err == nil {
+		t.Fatal("expected error for missing CA file")
+	}
+
+	// run() with missing password file returns exitCodeGeneral.
+	code, err = run(context.Background(), []string{
+		"-host", "win.example",
+		"-password-file", filepath.Join(t.TempDir(), "missing.pw"),
+	}, &stdout, &stderr)
+	if err == nil || code != exitCodeGeneral {
+		t.Fatalf("run(missing pw) = %d, %v", code, err)
+	}
+}
