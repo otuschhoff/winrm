@@ -52,10 +52,10 @@ func promptPassword(ctx context.Context, stdin io.ReadCloser, stderr io.Writer) 
 	fd := int(input.Fd())
 	state, err := term.GetState(fd)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("read terminal state: %w", err)
 	}
 	if _, writeErr := fmt.Fprint(stderr, "Password: "); writeErr != nil {
-		return "", writeErr
+		return "", fmt.Errorf("write password prompt: %w", writeErr)
 	}
 	type result struct {
 		password []byte

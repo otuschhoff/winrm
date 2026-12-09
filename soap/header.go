@@ -4,15 +4,18 @@ import (
 	"strconv"
 )
 
+// HeaderOption represents a single WS-Man OptionSet key/value pair.
 type HeaderOption struct {
 	key   string
 	value string
 }
 
+// NewHeaderOption constructs a HeaderOption with the given name and value.
 func NewHeaderOption(name string, value string) *HeaderOption {
 	return &HeaderOption{key: name, value: value}
 }
 
+// SoapHeader builds the WS-Addressing and WS-Management SOAP Header element.
 type SoapHeader struct {
 	to              string
 	replyTo         string
@@ -27,63 +30,73 @@ type SoapHeader struct {
 	message         *SoapMessage
 }
 
+// To sets the WS-Addressing To header URI.
 func (sh *SoapHeader) To(uri string) *SoapHeader {
 	sh.to = uri
 	return sh
 }
 
+// ReplyTo sets the WS-Addressing ReplyTo address URI.
 func (sh *SoapHeader) ReplyTo(uri string) *SoapHeader {
 	sh.replyTo = uri
 	return sh
 }
 
+// MaxEnvelopeSize sets the WS-Man MaxEnvelopeSize header in bytes.
 func (sh *SoapHeader) MaxEnvelopeSize(size int) *SoapHeader {
 	sh.maxEnvelopeSize = strconv.Itoa(size)
 	return sh
 }
 
+// Timeout sets the WS-Man OperationTimeout header.
 func (sh *SoapHeader) Timeout(timeout string) *SoapHeader {
 	sh.timeout = timeout
 	return sh
 }
 
-//nolint:stylecheck // Should be ShellID, but we stay compatible
+// Id sets the WS-Addressing MessageID header.
 func (sh *SoapHeader) Id(id string) *SoapHeader {
 	sh.id = id
 	return sh
 }
 
+// Action sets the WS-Addressing Action header URI.
 func (sh *SoapHeader) Action(action string) *SoapHeader {
 	sh.action = action
 	return sh
 }
 
+// Locale sets the WS-Man Locale and DataLocale xml:lang headers.
 func (sh *SoapHeader) Locale(locale string) *SoapHeader {
 	sh.locale = locale
 	return sh
 }
 
-//nolint:stylecheck // Should be ShellID, but we stay compatible
-func (sh *SoapHeader) ShellId(shellId string) *SoapHeader {
-	sh.shellID = shellId
+// ShellId sets the WS-Man ShellId selector.
+func (sh *SoapHeader) ShellId(shellID string) *SoapHeader {
+	sh.shellID = shellID
 	return sh
 }
 
+// ResourceURI sets the WS-Man ResourceURI header.
 func (sh *SoapHeader) ResourceURI(resourceURI string) *SoapHeader {
 	sh.resourceURI = resourceURI
 	return sh
 }
 
+// AddOption appends a single WS-Man OptionSet option.
 func (sh *SoapHeader) AddOption(option *HeaderOption) *SoapHeader {
 	sh.options = append(sh.options, *option)
 	return sh
 }
 
+// Options replaces the WS-Man OptionSet options slice.
 func (sh *SoapHeader) Options(options []HeaderOption) *SoapHeader {
 	sh.options = options
 	return sh
 }
 
+// Build materializes the configured header elements into the parent SoapMessage.
 func (sh *SoapHeader) Build() *SoapMessage {
 	header := sh.createElement(sh.message.envelope, "Header", DOM_NS_SOAP_ENV)
 

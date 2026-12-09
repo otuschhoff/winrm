@@ -7,166 +7,219 @@ import (
 	"io"
 	"strings"
 	"testing"
-
-	. "gopkg.in/check.v1"
 )
 
 type shortOutputWriter struct{}
 
 func (shortOutputWriter) Write(value []byte) (int, error) { return max(0, len(value)-1), nil }
 
-func (s *WinRMSuite) TestOpenShellResponse(c *C) {
+func TestOpenShellResponse(t *testing.T) {
 	response := createShellResponse
 	shellID, err := ParseOpenShellResponse(response)
 	if err != nil {
-		c.Fatalf("response didn't parse: %s", err)
+		t.Fatalf("response didn't parse: %s", err)
 	}
 
-	c.Assert("67A74734-DD32-4F10-89DE-49A060483810", Equals, shellID)
+	if shellID != "67A74734-DD32-4F10-89DE-49A060483810" {
+		t.Fatalf("shellID = %q, want %q", shellID, "67A74734-DD32-4F10-89DE-49A060483810")
+	}
 }
 
-func (s *WinRMSuite) TestOpenShellResponseError(c *C) {
+func TestOpenShellResponseError(t *testing.T) {
 	response := createShellResponseWithError
-	shellId, err := ParseOpenShellResponse(response)
+	shellID, err := ParseOpenShellResponse(response)
 	if err == nil {
-		c.Fatal("expected error")
+		t.Fatal("expected error")
 	}
-	c.Assert(shellId, Equals, "")
+	if shellID != "" {
+		t.Fatalf("shellID = %q, want empty", shellID)
+	}
 
 	var execCmdRespErr *ExecuteCommandError
 	if !errors.As(err, &execCmdRespErr) {
-		c.Fatal("expected err to be of type ExecuteCommandError")
+		t.Fatal("expected err to be of type ExecuteCommandError")
 	}
 }
 
-func (s *WinRMSuite) TestExecuteCommandResponse(c *C) {
+func TestExecuteCommandResponse(t *testing.T) {
 	response := executeCommandResponse
 
 	commandID, err := ParseExecuteCommandResponse(response)
 	if err != nil {
-		c.Fatalf("response didn't parse: %s", err)
+		t.Fatalf("response didn't parse: %s", err)
 	}
 
-	c.Assert("1A6DEE6B-EC68-4DD6-87E9-030C0048ECC4", Equals, commandID)
+	if commandID != "1A6DEE6B-EC68-4DD6-87E9-030C0048ECC4" {
+		t.Fatalf("commandID = %q, want %q", commandID, "1A6DEE6B-EC68-4DD6-87E9-030C0048ECC4")
+	}
 }
 
-func (s *WinRMSuite) TestExecuteCommandResponseError(c *C) {
+func TestExecuteCommandResponseError(t *testing.T) {
 	response := executeCommandResponseWithError
 
 	commandID, err := ParseExecuteCommandResponse(response)
 	if err == nil {
-		c.Fatal("expected error")
+		t.Fatal("expected error")
 	}
-	c.Assert(commandID, Equals, "")
+	if commandID != "" {
+		t.Fatalf("commandID = %q, want empty", commandID)
+	}
 
 	var execCmdRespErr *ExecuteCommandError
 	if !errors.As(err, &execCmdRespErr) {
-		c.Fatal("expected err to be of type ExecuteCommandError")
+		t.Fatal("expected err to be of type ExecuteCommandError")
 	}
 }
 
-func (s *WinRMSuite) TestSlurpOutputResponse(c *C) {
+func TestSlurpOutputResponse(t *testing.T) {
 	response := outputResponse
 
 	var stdout, stderr bytes.Buffer
 	finished, _, err := ParseSlurpOutputErrResponse(response, &stdout, &stderr)
 	if err != nil {
-		c.Fatalf("response didn't parse: %s", err)
+		t.Fatalf("response didn't parse: %s", err)
 	}
 
-	c.Assert(finished, Equals, false)
-	c.Assert("That's all folks!!!", Equals, stdout.String())
-	c.Assert("This is stderr, I'm pretty sure!", Equals, stderr.String())
+	if finished {
+		t.Fatal("finished = true, want false")
+	}
+	if stdout.String() != "That's all folks!!!" {
+		t.Fatalf("stdout = %q, want %q", stdout.String(), "That's all folks!!!")
+	}
+	if stderr.String() != "This is stderr, I'm pretty sure!" {
+		t.Fatalf("stderr = %q, want %q", stderr.String(), "This is stderr, I'm pretty sure!")
+	}
 }
 
-func (s *WinRMSuite) TestSlurpOutputSingleResponse(c *C) {
+func TestSlurpOutputSingleResponse(t *testing.T) {
 	response := singleOutputResponse
 
 	var stream bytes.Buffer
 	finished, _, err := ParseSlurpOutputResponse(response, &stream, "stdout")
 	if err != nil {
-		c.Fatalf("response didn't parse: %s", err)
+		t.Fatalf("response didn't parse: %s", err)
 	}
 
-	c.Assert(finished, Equals, false)
-	c.Assert("That's all folks!!!", Equals, stream.String())
+	if finished {
+		t.Fatal("finished = true, want false")
+	}
+	if stream.String() != "That's all folks!!!" {
+		t.Fatalf("stream = %q, want %q", stream.String(), "That's all folks!!!")
+	}
 }
 
-func (s *WinRMSuite) TestDoneSlurpOutputResponse(c *C) {
+func TestDoneSlurpOutputResponse(t *testing.T) {
 	response := doneCommandResponse
 
 	var stdout, stderr bytes.Buffer
 	finished, code, err := ParseSlurpOutputErrResponse(response, &stdout, &stderr)
 	if err != nil {
-		c.Fatalf("response didn't parse: %s", err)
+		t.Fatalf("response didn't parse: %s", err)
 	}
 
-	c.Assert(finished, Equals, true)
-	c.Assert(code, Equals, 123)
-	c.Assert("", Equals, stdout.String())
-	c.Assert("", Equals, stderr.String())
+	if !finished {
+		t.Fatal("finished = false, want true")
+	}
+	if code != 123 {
+		t.Fatalf("code = %d, want 123", code)
+	}
+	if stdout.String() != "" || stderr.String() != "" {
+		t.Fatalf("stdout=%q stderr=%q, want empty", stdout.String(), stderr.String())
+	}
 }
 
-func (s *WinRMSuite) TestSlurpOutputRejectsMalformedData(c *C) {
+func TestSlurpOutputRejectsMalformedData(t *testing.T) {
 	invalidBase64 := strings.Replace(outputResponse, "VGhhdCdzIGFsbCBmb2xrcyEhIQ==", "%%%", 1)
 	_, _, err := ParseSlurpOutputErrResponse(invalidBase64, io.Discard, io.Discard)
-	c.Assert(err, ErrorMatches, ".*decode stdout stream.*")
+	if err == nil || !strings.Contains(err.Error(), "decode stdout stream") {
+		t.Fatalf("err = %v, want decode stdout stream", err)
+	}
 
 	_, _, err = ParseSlurpOutputErrResponse(outputResponse, shortOutputWriter{}, io.Discard)
-	c.Assert(errors.Is(err, io.ErrShortWrite), Equals, true)
+	if !errors.Is(err, io.ErrShortWrite) {
+		t.Fatalf("err = %v, want io.ErrShortWrite", err)
+	}
 
 	invalidExit := strings.Replace(doneCommandResponse, "<rsp:ExitCode>123</rsp:ExitCode>", "<rsp:ExitCode>invalid</rsp:ExitCode>", 1)
 	_, _, err = ParseSlurpOutputErrResponse(invalidExit, io.Discard, io.Discard)
-	c.Assert(err, ErrorMatches, ".*parse command exit code.*")
+	if err == nil || !strings.Contains(err.Error(), "parse command exit code") {
+		t.Fatalf("err = %v, want parse command exit code", err)
+	}
 }
 
-func (s *WinRMSuite) TestSlurpSingleOutputRejectsMalformedXML(c *C) {
+func TestSlurpSingleOutputRejectsMalformedXML(t *testing.T) {
 	_, _, err := ParseSlurpOutputResponse("<not-closed", io.Discard, "stdout")
-	c.Assert(err, NotNil)
+	if err == nil {
+		t.Fatal("expected error for malformed XML")
+	}
 }
 
-func (s *WinRMSuite) TestResponseSemantics(c *C) {
+func TestResponseSemantics(t *testing.T) {
 	emptyShellID := strings.Replace(createShellResponse,
 		"<rsp:ShellId>67A74734-DD32-4F10-89DE-49A060483810</rsp:ShellId>",
 		"<rsp:ShellId></rsp:ShellId>", 1)
 	_, err := ParseOpenShellResponse(emptyShellID)
-	c.Assert(err, ErrorMatches, ".*missing.*ShellId.*")
+	if err == nil || !strings.Contains(err.Error(), "missing") || !strings.Contains(err.Error(), "ShellId") {
+		t.Fatalf("err = %v, want missing ShellId", err)
+	}
 
 	emptyCommandID := strings.Replace(executeCommandResponse,
 		"<rsp:CommandId>1A6DEE6B-EC68-4DD6-87E9-030C0048ECC4</rsp:CommandId>",
 		"<rsp:CommandId></rsp:CommandId>", 1)
 	_, err = ParseExecuteCommandResponse(emptyCommandID)
-	c.Assert(err, ErrorMatches, ".*missing.*CommandId.*")
+	if err == nil || !strings.Contains(err.Error(), "missing") || !strings.Contains(err.Error(), "CommandId") {
+		t.Fatalf("err = %v, want missing CommandId", err)
+	}
 
 	missingExit := strings.Replace(doneCommandResponse,
 		"<rsp:ExitCode>123</rsp:ExitCode>", "", 1)
 	_, _, err = ParseSlurpOutputErrResponse(missingExit, io.Discard, io.Discard)
-	c.Assert(err, ErrorMatches, ".*missing.*ExitCode.*")
+	if err == nil || !strings.Contains(err.Error(), "missing") || !strings.Contains(err.Error(), "ExitCode") {
+		t.Fatalf("err = %v, want missing ExitCode", err)
+	}
 
 	wrongAction := strings.Replace(outputResponse, "shell/ReceiveResponse", "shell/CommandResponse", 1)
 	_, _, err = ParseSlurpOutputErrResponse(wrongAction, io.Discard, io.Discard)
-	c.Assert(err, ErrorMatches, ".*unsupported action.*")
+	if err == nil || !strings.Contains(err.Error(), "unsupported action") {
+		t.Fatalf("err = %v, want unsupported action", err)
+	}
 }
 
-func (s *WinRMSuite) TestOutputResponseFaultClassification(c *C) {
+func TestOutputResponseFaultClassification(t *testing.T) {
 	_, _, err := ParseSlurpOutputErrResponse(operationTimeoutResponse, io.Discard, io.Discard)
-	c.Assert(err, NotNil)
+	if err == nil {
+		t.Fatal("expected timeout fault error")
+	}
 	var fault *SOAPFaultError
-	c.Assert(errors.As(err, &fault), Equals, true)
-	c.Assert(errors.Is(err, ErrOperationTimeout), Equals, true)
-	c.Assert(fault.WSManCode, Equals, "2150858793")
+	if !errors.As(err, &fault) {
+		t.Fatalf("err = %T, want *SOAPFaultError", err)
+	}
+	if !errors.Is(err, ErrOperationTimeout) {
+		t.Fatalf("err = %v, want ErrOperationTimeout", err)
+	}
+	if fault.WSManCode != "2150858793" {
+		t.Fatalf("WSManCode = %q, want 2150858793", fault.WSManCode)
+	}
 
 	_, _, err = ParseSlurpOutputErrResponse(executeCommandResponseWithError, io.Discard, io.Discard)
-	c.Assert(err, NotNil)
-	c.Assert(errors.Is(err, ErrOperationTimeout), Equals, false)
+	if err == nil {
+		t.Fatal("expected fault error")
+	}
+	if errors.Is(err, ErrOperationTimeout) {
+		t.Fatal("non-timeout fault matched ErrOperationTimeout")
+	}
 }
 
-func (s *WinRMSuite) TestOutputResponseValidatesCommandIdentityAndStream(c *C) {
+func TestOutputResponseValidatesCommandIdentityAndStream(t *testing.T) {
 	_, _, err := parseSlurpOutputErrResponse(outputResponse, io.Discard, io.Discard, "OTHER-COMMAND")
-	c.Assert(err, ErrorMatches, ".*unexpected command ID.*")
+	if err == nil || !strings.Contains(err.Error(), "unexpected command ID") {
+		t.Fatalf("err = %v, want unexpected command ID", err)
+	}
 
 	_, _, err = ParseSlurpOutputResponse(outputResponse, io.Discard, "stdout' or @Name='stderr")
-	c.Assert(err, ErrorMatches, ".*unsupported stream.*")
+	if err == nil || !strings.Contains(err.Error(), "unsupported stream") {
+		t.Fatalf("err = %v, want unsupported stream", err)
+	}
 }
 
 func FuzzParseCommandResponses(f *testing.F) {

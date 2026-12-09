@@ -4,110 +4,103 @@ import (
 	"encoding/xml"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/otuschhoff/winrm/soap"
-	. "gopkg.in/check.v1"
 )
 
-// Hook up gocheck into the "go test" runner.
-func Test(t *testing.T) { TestingT(t) }
-
-type WinRMSuite struct{}
-
-var _ = Suite(&WinRMSuite{})
-
-func (s *WinRMSuite) TestOpenShellRequest(c *C) {
+func TestOpenShellRequest(t *testing.T) {
 	openShell := NewOpenShellRequest("http://localhost", nil)
 	defer openShell.Free()
 
-	assertXPath(c, openShell.Doc(), "//a:Action", "http://schemas.xmlsoap.org/ws/2004/09/transfer/Create")
-	assertXPath(c, openShell.Doc(), "//a:To", "http://localhost")
-	assertXPath(c, openShell.Doc(), "//env:Body/rsp:Shell/rsp:InputStreams", "stdin")
-	assertXPath(c, openShell.Doc(), "//env:Body/rsp:Shell/rsp:OutputStreams", "stdout stderr")
+	assertXPath(t, openShell.Doc(), "//a:Action", "http://schemas.xmlsoap.org/ws/2004/09/transfer/Create")
+	assertXPath(t, openShell.Doc(), "//a:To", "http://localhost")
+	assertXPath(t, openShell.Doc(), "//env:Body/rsp:Shell/rsp:InputStreams", "stdin")
+	assertXPath(t, openShell.Doc(), "//env:Body/rsp:Shell/rsp:OutputStreams", "stdout stderr")
 }
 
-func (s *WinRMSuite) TestDeleteShellRequest(c *C) {
+func TestDeleteShellRequest(t *testing.T) {
 	request := NewDeleteShellRequest("http://localhost", "SHELLID", nil)
 	defer request.Free()
 
-	assertXPath(c, request.Doc(), "//a:Action", "http://schemas.xmlsoap.org/ws/2004/09/transfer/Delete")
-	assertXPath(c, request.Doc(), "//a:To", "http://localhost")
-	assertXPath(c, request.Doc(), "//w:Selector[@Name=\"ShellId\"]", "SHELLID")
+	assertXPath(t, request.Doc(), "//a:Action", "http://schemas.xmlsoap.org/ws/2004/09/transfer/Delete")
+	assertXPath(t, request.Doc(), "//a:To", "http://localhost")
+	assertXPath(t, request.Doc(), "//w:Selector[@Name=\"ShellId\"]", "SHELLID")
 }
 
-func (s *WinRMSuite) TestExecuteCommandRequest(c *C) {
+func TestExecuteCommandRequest(t *testing.T) {
 	request := NewExecuteCommandRequest("http://localhost", "SHELLID", "ipconfig /all", []string{}, nil)
 	defer request.Free()
 
-	assertXPath(c, request.Doc(), "//a:Action", "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/Command")
-	assertXPath(c, request.Doc(), "//a:To", "http://localhost")
-	assertXPath(c, request.Doc(), "//w:Selector[@Name=\"ShellId\"]", "SHELLID")
-	assertXPath(c, request.Doc(), "//w:Option[@Name=\"WINRS_CONSOLEMODE_STDIN\"]", "TRUE")
-	assertXPath(c, request.Doc(), "//rsp:CommandLine/rsp:Command", "ipconfig /all")
-	assertXPathNil(c, request.Doc(), "//rsp:CommandLine/rsp:Arguments")
+	assertXPath(t, request.Doc(), "//a:Action", "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/Command")
+	assertXPath(t, request.Doc(), "//a:To", "http://localhost")
+	assertXPath(t, request.Doc(), "//w:Selector[@Name=\"ShellId\"]", "SHELLID")
+	assertXPath(t, request.Doc(), "//w:Option[@Name=\"WINRS_CONSOLEMODE_STDIN\"]", "TRUE")
+	assertXPath(t, request.Doc(), "//rsp:CommandLine/rsp:Command", "ipconfig /all")
+	assertXPathNil(t, request.Doc(), "//rsp:CommandLine/rsp:Arguments")
 }
 
-func (s *WinRMSuite) TestExecuteCommandWithArgumentsRequest(c *C) {
+func TestExecuteCommandWithArgumentsRequest(t *testing.T) {
 	args := []string{"/p", "C:\\test.txt"}
 	request := NewExecuteCommandRequest("http://localhost", "SHELLID", "del", args, nil)
 	defer request.Free()
 
-	assertXPath(c, request.Doc(), "//a:Action", "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/Command")
-	assertXPath(c, request.Doc(), "//a:To", "http://localhost")
-	assertXPath(c, request.Doc(), "//w:Selector[@Name=\"ShellId\"]", "SHELLID")
-	assertXPath(c, request.Doc(), "//w:Option[@Name=\"WINRS_CONSOLEMODE_STDIN\"]", "TRUE")
-	assertXPath(c, request.Doc(), "//rsp:CommandLine/rsp:Command", "del")
-	assertXPath(c, request.Doc(), "//rsp:CommandLine/rsp:Arguments", "/p")
-	assertXPath(c, request.Doc(), "//rsp:CommandLine/rsp:Arguments", "C:\\test.txt")
+	assertXPath(t, request.Doc(), "//a:Action", "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/Command")
+	assertXPath(t, request.Doc(), "//a:To", "http://localhost")
+	assertXPath(t, request.Doc(), "//w:Selector[@Name=\"ShellId\"]", "SHELLID")
+	assertXPath(t, request.Doc(), "//w:Option[@Name=\"WINRS_CONSOLEMODE_STDIN\"]", "TRUE")
+	assertXPath(t, request.Doc(), "//rsp:CommandLine/rsp:Command", "del")
+	assertXPath(t, request.Doc(), "//rsp:CommandLine/rsp:Arguments", "/p")
+	assertXPath(t, request.Doc(), "//rsp:CommandLine/rsp:Arguments", "C:\\test.txt")
 }
 
-func (s *WinRMSuite) TestGetOutputRequest(c *C) {
+func TestGetOutputRequest(t *testing.T) {
 	request := NewGetOutputRequest("http://localhost", "SHELLID", "COMMANDID", "stdout stderr", nil)
 	defer request.Free()
 
-	assertXPath(c, request.Doc(), "//a:Action", "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/Receive")
-	assertXPath(c, request.Doc(), "//a:To", "http://localhost")
-	assertXPath(c, request.Doc(), "//w:Selector[@Name=\"ShellId\"]", "SHELLID")
-	assertXPath(c, request.Doc(), "//rsp:Receive/rsp:DesiredStream[@CommandId=\"COMMANDID\"]", "stdout stderr")
+	assertXPath(t, request.Doc(), "//a:Action", "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/Receive")
+	assertXPath(t, request.Doc(), "//a:To", "http://localhost")
+	assertXPath(t, request.Doc(), "//w:Selector[@Name=\"ShellId\"]", "SHELLID")
+	assertXPath(t, request.Doc(), "//rsp:Receive/rsp:DesiredStream[@CommandId=\"COMMANDID\"]", "stdout stderr")
 }
 
-func (s *WinRMSuite) TestSendInputRequest(c *C) {
+func TestSendInputRequest(t *testing.T) {
 	request := NewSendInputRequest("http://localhost", "SHELLID", "COMMANDID", []byte{31, 32}, true, nil)
 	defer request.Free()
 
-	assertXPath(c, request.Doc(), "//a:Action", "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/Send")
-	assertXPath(c, request.Doc(), "//a:To", "http://localhost")
-	assertXPath(c, request.Doc(), "//w:Selector[@Name=\"ShellId\"]", "SHELLID")
-	assertXPath(c, request.Doc(), "//rsp:Send/rsp:Stream[@CommandId=\"COMMANDID\"]", "HyA=")
-	assertXPath(c, request.Doc(), "//rsp:Send/rsp:Stream[@CommandId=\"COMMANDID\"]/@End", "true")
+	assertXPath(t, request.Doc(), "//a:Action", "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/Send")
+	assertXPath(t, request.Doc(), "//a:To", "http://localhost")
+	assertXPath(t, request.Doc(), "//w:Selector[@Name=\"ShellId\"]", "SHELLID")
+	assertXPath(t, request.Doc(), "//rsp:Send/rsp:Stream[@CommandId=\"COMMANDID\"]", "HyA=")
+	assertXPath(t, request.Doc(), "//rsp:Send/rsp:Stream[@CommandId=\"COMMANDID\"]/@End", "true")
 }
 
-func (s *WinRMSuite) TestSendInputRequestNoEOF(c *C) {
+func TestSendInputRequestNoEOF(t *testing.T) {
 	request := NewSendInputRequest("http://localhost", "SHELLID", "COMMANDID", []byte{31, 32}, false, nil)
 	defer request.Free()
 
-	assertXPath(c, request.Doc(), "//rsp:Send/rsp:Stream[@CommandId=\"COMMANDID\"]", "HyA=")
-	assertXPathNil(c, request.Doc(), "//rsp:Send/rsp:Stream[@CommandId=\"COMMANDID\"]/@End")
+	assertXPath(t, request.Doc(), "//rsp:Send/rsp:Stream[@CommandId=\"COMMANDID\"]", "HyA=")
+	assertXPathNil(t, request.Doc(), "//rsp:Send/rsp:Stream[@CommandId=\"COMMANDID\"]/@End")
 }
 
-func (s *WinRMSuite) TestSignalRequest(c *C) {
+func TestSignalRequest(t *testing.T) {
 	request := NewSignalRequest("http://localhost", "SHELLID", "COMMANDID", nil)
 	defer request.Free()
 
-	assertXPath(c, request.Doc(), "//a:Action", "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/Signal")
-	assertXPath(c, request.Doc(), "//a:To", "http://localhost")
-	assertXPath(c, request.Doc(), "//w:Selector[@Name=\"ShellId\"]", "SHELLID")
-	assertXPath(c, request.Doc(), "//rsp:Signal[@CommandId=\"COMMANDID\"]/rsp:Code", "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/signal/terminate")
+	assertXPath(t, request.Doc(), "//a:Action", "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/Signal")
+	assertXPath(t, request.Doc(), "//a:To", "http://localhost")
+	assertXPath(t, request.Doc(), "//w:Selector[@Name=\"ShellId\"]", "SHELLID")
+	assertXPath(t, request.Doc(), "//rsp:Signal[@CommandId=\"COMMANDID\"]/rsp:Code", "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/signal/terminate")
 }
 
-func (s *WinRMSuite) TestCtrlCRequest(c *C) {
+func TestCtrlCRequest(t *testing.T) {
 	request := NewCtrlCRequest("http://localhost", "SHELLID", "COMMANDID", nil)
 	defer request.Free()
-	assertXPath(c, request.Doc(), "//a:Action", "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/Signal")
-	assertXPath(c, request.Doc(), "//w:Selector[@Name=\"ShellId\"]", "SHELLID")
-	assertXPath(c, request.Doc(), "//rsp:Signal[@CommandId=\"COMMANDID\"]/rsp:Code", "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/signal/ctrl_c")
+	assertXPath(t, request.Doc(), "//a:Action", "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/Signal")
+	assertXPath(t, request.Doc(), "//w:Selector[@Name=\"ShellId\"]", "SHELLID")
+	assertXPath(t, request.Doc(), "//rsp:Signal[@CommandId=\"COMMANDID\"]/rsp:Code", "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/signal/ctrl_c")
 }
 
 type testXMLNode struct {
@@ -261,31 +254,27 @@ func queryTestXPath(rawXML, expr string) ([]string, error) {
 	return values, nil
 }
 
-func assertXPath(c *C, doc *soap.Document, request string, expected string) {
+func assertXPath(t *testing.T, doc *soap.Document, request string, expected string) {
+	t.Helper()
 	nodes, err := queryTestXPath(doc.String(), request)
 	if err != nil {
-		c.Fatalf("Xpath %s gives error %s", request, err)
+		t.Fatalf("Xpath %s gives error %s", request, err)
 	}
-
-	c.Assert(len(nodes), Not(Equals), 0)
-
-	var foundValue string
-	for _, foundValue = range nodes {
-		if foundValue == expected {
-			break
-		}
+	if len(nodes) == 0 {
+		t.Fatalf("Xpath %s returned 0 nodes, want %q", request, expected)
 	}
-
-	if foundValue != expected {
-		c.Errorf("Should have found '%s', but found '%s' instead", expected, foundValue)
+	if !slices.Contains(nodes, expected) {
+		t.Errorf("Should have found %q, but found %v instead", expected, nodes)
 	}
 }
 
-func assertXPathNil(c *C, doc *soap.Document, request string) {
+func assertXPathNil(t *testing.T, doc *soap.Document, request string) {
+	t.Helper()
 	nodes, err := queryTestXPath(doc.String(), request)
 	if err != nil {
-		c.Fatalf("Xpath %s gives error %s", request, err)
+		t.Fatalf("Xpath %s gives error %s", request, err)
 	}
-
-	c.Assert(len(nodes), Equals, 0)
+	if len(nodes) != 0 {
+		t.Fatalf("Xpath %s returned %v, want empty", request, nodes)
+	}
 }

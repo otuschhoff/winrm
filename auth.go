@@ -1,8 +1,10 @@
+// Package winrm provides a pure-Go Windows Remote Management (WinRM) client.
 package winrm
 
 import (
 	"context"
 	"crypto/tls"
+	"fmt"
 	"net"
 	"net/http"
 	"time"
@@ -21,7 +23,7 @@ type ClientAuthRequest struct {
 func (c *ClientAuthRequest) Transport(endpoint *Endpoint) error {
 	cert, err := tls.X509KeyPair(endpoint.Cert, endpoint.Key)
 	if err != nil {
-		return err
+		return fmt.Errorf("load client key pair: %w", err)
 	}
 
 	transport, err := buildHTTPTransport(endpoint, c.dial, nil, func(tlsConfig *tls.Config) {

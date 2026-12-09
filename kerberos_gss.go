@@ -10,12 +10,12 @@ import (
 )
 
 // RFC 4121 section 4.2.6.2 defines a fixed 16-byte Wrap token header.
-const kerberosGSSHeaderLength = 16
-
-// RFC 3961 AES profiles use a 16-byte random confounder.
-const kerberosGSSConfounderLength = 16
-
-var kerberosGSSWrapTokenID = [2]byte{0x05, 0x04}
+const (
+	kerberosGSSHeaderLength     = 16
+	kerberosGSSConfounderLength = 16
+	kerberosGSSWrapTokenID0     = 0x05
+	kerberosGSSWrapTokenID1     = 0x04
+)
 
 type kerberosGSSContext interface {
 	Wrap(message []byte, confidential bool) ([]byte, error)
@@ -104,7 +104,7 @@ func validateKerberosGSSHeader(header []byte) error {
 	if len(header) != kerberosGSSHeaderLength {
 		return fmt.Errorf("Kerberos security header length %d, want %d", len(header), kerberosGSSHeaderLength)
 	}
-	if header[0] != kerberosGSSWrapTokenID[0] || header[1] != kerberosGSSWrapTokenID[1] || header[3] != gssapi.FillerByte {
+	if header[0] != kerberosGSSWrapTokenID0 || header[1] != kerberosGSSWrapTokenID1 || header[3] != gssapi.FillerByte {
 		return errors.New("invalid Kerberos RFC 4121 wrap token header")
 	}
 	if header[2]&gssapi.MICTokenFlagSealed == 0 {

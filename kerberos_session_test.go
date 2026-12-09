@@ -105,12 +105,12 @@ func TestEnforceAESOnlyKerberosConfig(t *testing.T) {
 
 	enforceAESOnlyKerberosConfig(cfg)
 	if cfg.LibDefaults.AllowWeakCrypto ||
-		!slices.Equal(cfg.LibDefaults.DefaultTktEnctypes, aesKerberosEnctypeNames) ||
-		!slices.Equal(cfg.LibDefaults.DefaultTGSEnctypes, aesKerberosEnctypeNames) ||
-		!slices.Equal(cfg.LibDefaults.PermittedEnctypes, aesKerberosEnctypeNames) ||
-		!slices.Equal(cfg.LibDefaults.DefaultTktEnctypeIDs, aesKerberosEnctypeIDs) ||
-		!slices.Equal(cfg.LibDefaults.DefaultTGSEnctypeIDs, aesKerberosEnctypeIDs) ||
-		!slices.Equal(cfg.LibDefaults.PermittedEnctypeIDs, aesKerberosEnctypeIDs) {
+		!slices.Equal(cfg.LibDefaults.DefaultTktEnctypes, aesKerberosEnctypeNames()) ||
+		!slices.Equal(cfg.LibDefaults.DefaultTGSEnctypes, aesKerberosEnctypeNames()) ||
+		!slices.Equal(cfg.LibDefaults.PermittedEnctypes, aesKerberosEnctypeNames()) ||
+		!slices.Equal(cfg.LibDefaults.DefaultTktEnctypeIDs, aesKerberosEnctypeIDs()) ||
+		!slices.Equal(cfg.LibDefaults.DefaultTGSEnctypeIDs, aesKerberosEnctypeIDs()) ||
+		!slices.Equal(cfg.LibDefaults.PermittedEnctypeIDs, aesKerberosEnctypeIDs()) {
 		t.Fatalf("Kerberos config was not restricted to AES: %+v", cfg.LibDefaults)
 	}
 }
@@ -991,6 +991,7 @@ func (*fixtureConnection) Close() error                     { return nil }
 func (connection *fixtureConnection) LocalAddr() net.Addr {
 	return fixtureAddress(connection.id + "-local")
 }
+
 func (connection *fixtureConnection) RemoteAddr() net.Addr {
 	return fixtureAddress(connection.id + "-remote")
 }

@@ -2,34 +2,40 @@ NO_COLOR=\033[0m
 OK_COLOR=\033[32;01m
 ERROR_COLOR=\033[31;01m
 WARN_COLOR=\033[33;01m
-DEPS = $(go list -f '{{range .TestImports}}{{.}} {{end}}' ./... | fgrep -v 'winrm')
 
 all: deps
 	@mkdir -p bin/
 	@printf "$(OK_COLOR)==> Building$(NO_COLOR)\n"
-	@go build github.com/otuschhoff/winrm
+	@go build ./...
 	@go build -o bin/winrm ./cmd/winrm
 
 deps:
-	@printf "$(OK_COLOR)==> Installing dependencies$(NO_COLOR)\n"
-	@go get -d -v ./...
-	@echo $(DEPS) | xargs -n1 go get -d
+	@printf "$(OK_COLOR)==> Downloading dependencies$(NO_COLOR)\n"
+	@go mod download
 
 updatedeps:
-	go list ./... | xargs go list -f '{{join .Deps "\n"}}' | grep -v github.com/otuschhoff/winrm | sort -u | xargs go get -f -u -v
+	@go get -u ./... && go mod tidy
 
 clean:
-	@rm -rf bin/ pkg/ src/
+	@rm -rf bin/ pkg/ src/ profile.cov
 
 format:
-	go fmt ./...
+	@go fmt ./...
 
 ci: deps
-	@printf "$(OK_COLOR)==> Testing with Coveralls...$(NO_COLOR)\n"
+	@printf "$(OK_COLOR)==> Testing with race detector and coverage...$(NO_COLOR)\n"
 	"$(CURDIR)/scripts/test.sh"
 
 test: deps
 	@printf "$(OK_COLOR)==> Testing...$(NO_COLOR)\n"
-	go test ./...
+	@go test -race -shuffle=on -count=1 ./...
 
-.PHONY: all clean deps format test updatedeps
+lint:
+	@printf "$(OK_COLOR)==> Linting...$(NO_COLOR)\n"
+	@golangci-lint-report run --config .golangci.yml
+
+vuln:
+	@printf "$(OK_COLOR)==> Scanning for vulnerabilities...$(NO_COLOR)\n"
+	@govulncheck ./...
+
+.PHONY: all clean deps format test ci lint vuln updatedeps

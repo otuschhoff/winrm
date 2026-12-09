@@ -1,3 +1,4 @@
+// Package soap constructs WS-Management SOAP XML envelopes and headers.
 package soap
 
 import (
@@ -16,7 +17,7 @@ const (
 // Namespace represents an XML namespace prefix and URI pair.
 type Namespace struct {
 	Prefix string
-	Uri    string //nolint:staticcheck // Kept as Uri for compatibility with existing soap API.
+	Uri    string
 }
 
 // SetTo assigns this namespace to element and declares it on element if not

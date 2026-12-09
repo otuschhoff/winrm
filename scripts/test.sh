@@ -1,12 +1,5 @@
-#!/bin/bash
-set -e
+#!/usr/bin/env bash
+set -euo pipefail
 
-go test -v ./...
-
-mkdir -p .cover
-go list ./... | xargs -I% bash -c 'name="%"; go test -covermode=count % --coverprofile=.cover/${name//\//_} '
-echo "mode: count" > profile.cov
-cat .cover/* | grep -v mode >> profile.cov
-rm -rf .cover
-
-go tool cover -func=profile.cov
+go test -race -shuffle=on -count=1 -covermode=atomic -coverprofile=profile.cov ./...
+go tool cover -func=profile.cov | tail -n 1

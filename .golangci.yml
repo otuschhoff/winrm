@@ -105,6 +105,15 @@ linters:
               desc: "Deprecated; use io and os packages"
             - pkg: "math/rand$"
               desc: "Use math/rand/v2 or crypto/rand"
+    wrapcheck:
+      extra-ignore-sigs:
+        - .Err()
+        - .Read(
+        - .Write(
+        - .Close()
+        - .RoundTrip(
+        - .Post(
+        - .PostContext(
     custom:
       nilaway:
         type: module
@@ -122,7 +131,34 @@ linters:
       - path: '^cmd/'
         linters:
           - forbidigo
-      # Relax complexity, global-table, and error-wrapping rules in test files
+      # Proper-noun Kerberos/SSPI/HTTP error messages are intentionally capitalized.
+      - path: '^kerberos'
+        text: 'ST1005: error strings should not be capitalized'
+        linters:
+          - staticcheck
+      # Platform-tagged SSPI authenticator factory returns an unexported interface.
+      - path: '^kerberos_sspi_'
+        linters:
+          - ireturn
+      # Backwards-compatible exported API names and package-level diagnostic controls.
+      - path: '^soap/'
+        text: 'var-naming|stutter|ST1003'
+        linters:
+          - revive
+          - staticcheck
+      - path: '^(parameters|debug_http|debug_capture|soap/namespaces)\.go$'
+        linters:
+          - gochecknoglobals
+      - path: '^debug_capture\.go$'
+        text: 'stutters'
+        linters:
+          - revive
+      - path: '^http\.go$'
+        text: 'unexported-return'
+        linters:
+          - revive
+      # Relax complexity, global-table, style, and error-wrapping rules in test files;
+      # keep nilaway, bodyclose, ineffassign, unused, gofumpt, and gci active.
       - path: _test\.go
         linters:
           - gocognit
@@ -130,3 +166,14 @@ linters:
           - wrapcheck
           - exhaustruct_v5
           - forbidigo
+          - errcheck
+          - errorlint
+          - forcetypeassert
+          - gosec
+          - govet
+          - ireturn
+          - nonamedreturns
+          - revive
+          - staticcheck
+          - unparam
+          - gocritic

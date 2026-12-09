@@ -35,7 +35,8 @@ func TestParseOptions(t *testing.T) {
 		})
 	}
 	for _, args := range [][]string{
-		{}, {"-host", "http://windows", "-user", "alice"},
+		{},
+		{"-host", "http://windows", "-user", "alice"},
 		{"-host", "windows", "-user", "alice", "-auth", "basic"},
 		{"-host", "windows", "-user", "alice", "-shell", "bash"},
 		{"-host", "windows", "-user", "alice", "-port", "65536"},
@@ -81,13 +82,19 @@ func TestSSHOptions(t *testing.T) {
 		})
 	}
 	for _, args := range [][]string{
-		{"-t", "alice@windows"}, {"-tt", "alice@windows"},
+		{"-t", "alice@windows"},
+		{"-tt", "alice@windows"},
 		{"-host", "windows", "alice@another"},
 		{"-command", "whoami", "alice@windows", "hostname"},
-		{"alice@"}, {"@windows"}, {"-pnot-a-port", "windows"},
+		{"alice@"},
+		{"@windows"},
+		{"-pnot-a-port", "windows"},
 		{"-L", "8080:localhost:80", "windows"},
-		{"-l"}, {"-p"},
-		{"alice@[::1"}, {"alice@::1]"}, {"alice@[windows]"},
+		{"-l"},
+		{"-p"},
+		{"alice@[::1"},
+		{"alice@::1]"},
+		{"alice@[windows]"},
 	} {
 		if _, err := parseOptions(args, io.Discard); err == nil {
 			t.Fatalf("expected rejection: %v", args)
@@ -217,11 +224,11 @@ func TestClientOperationTimeout(t *testing.T) {
 func TestResolvePassword(t *testing.T) {
 	dir := t.TempDir()
 	passwordFile := filepath.Join(dir, "sample.password")
-	if err := os.WriteFile(passwordFile, []byte(" file secret \r\n"), 0600); err != nil {
+	if err := os.WriteFile(passwordFile, []byte(" file secret \r\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	emptyFile := filepath.Join(dir, "empty.password")
-	if err := os.WriteFile(emptyFile, []byte("\n"), 0600); err != nil {
+	if err := os.WriteFile(emptyFile, []byte("\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	sentinel := errors.New("prompt failed")

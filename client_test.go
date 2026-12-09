@@ -5,15 +5,13 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"net"
 	"net/http"
 	"strings"
-
-	"github.com/otuschhoff/winrm/soap"
-
-	"net"
+	"testing"
 	"time"
 
-	. "gopkg.in/check.v1"
+	"github.com/otuschhoff/winrm/soap"
 )
 
 type Requester struct {
@@ -43,7 +41,6 @@ func (r *Requester) Post(client *Client, request *soap.SoapMessage) (string, err
 }
 
 func (r *Requester) Transport(endpoint *Endpoint) error {
-	//nolint:gosec
 	transport := &http.Transport{
 		TLSClientConfig: &tls.Config{
 			InsecureSkipVerify: endpoint.Insecure,
@@ -65,122 +62,200 @@ func (r *Requester) Transport(endpoint *Endpoint) error {
 	return nil
 }
 
-func (s *WinRMSuite) TestNewClient(c *C) {
+func TestNewClient(t *testing.T) {
 	endpoint := NewEndpoint("localhost", 5985, false, false, nil, nil, nil, 0)
 	client, err := NewClient(endpoint, "Administrator", "v3r1S3cre7")
-
-	c.Assert(err, IsNil)
-	c.Assert(client.url, Equals, "http://localhost:5985/wsman")
-	c.Assert(client.username, Equals, "Administrator")
-	c.Assert(client.password, Equals, "v3r1S3cre7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if client.url != "http://localhost:5985/wsman" {
+		t.Fatalf("url = %q, want %q", client.url, "http://localhost:5985/wsman")
+	}
+	if client.username != "Administrator" {
+		t.Fatalf("username = %q, want %q", client.username, "Administrator")
+	}
+	if client.password != "v3r1S3cre7" {
+		t.Fatalf("password = %q, want %q", client.password, "v3r1S3cre7")
+	}
 }
 
-func (s *WinRMSuite) TestClientCreateShell(c *C) {
+func TestClientCreateShell(t *testing.T) {
 	endpoint := NewEndpoint("localhost", 5985, false, false, nil, nil, nil, 0)
 	client, err := NewClient(endpoint, "Administrator", "v3r1S3cre7")
-	c.Assert(err, IsNil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	r := Requester{}
 	r.http = func(client *Client, message *soap.SoapMessage) (string, error) {
-		c.Assert(message.String(), Contains, "http://schemas.xmlsoap.org/ws/2004/09/transfer/Create")
+		if !strings.Contains(message.String(), "http://schemas.xmlsoap.org/ws/2004/09/transfer/Create") {
+			t.Errorf("expected Create action in %s", message.String())
+		}
 		return createShellResponse, nil
 	}
 	client.http = &r
 
-	shell, _ := client.CreateShell()
-	c.Assert(shell.id, Equals, "67A74734-DD32-4F10-89DE-49A060483810")
+	shell, err := client.CreateShell()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if shell.id != "67A74734-DD32-4F10-89DE-49A060483810" {
+		t.Fatalf("shell.id = %q, want %q", shell.id, "67A74734-DD32-4F10-89DE-49A060483810")
+	}
 }
 
-func (s *WinRMSuite) TestClientCreateShellPropagatesContext(c *C) {
+func TestClientCreateShellPropagatesContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	requester := &contextRequester{}
 	client := &Client{Parameters: *DefaultParameters, url: "http://host.example.test/wsman", http: requester}
 	_, err := client.CreateShellWithContext(ctx)
-	c.Assert(errors.Is(err, context.Canceled), Equals, true)
-	c.Assert(errors.Is(requester.context.Err(), context.Canceled), Equals, true)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if !errors.Is(requester.context.Err(), context.Canceled) {
+		t.Fatalf("requester.context.Err() = %v, want context.Canceled", requester.context.Err())
+	}
 }
 
-func (s *WinRMSuite) TestDefaultTransportHonorsCanceledContext(c *C) {
+func TestDefaultTransportHonorsCanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	endpoint := NewEndpoint("localhost", 5985, false, false, nil, nil, nil, 0)
 	client, err := NewClient(endpoint, "Administrator", "v3r1S3cre7")
-	c.Assert(err, IsNil)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	_, err = client.CreateShellWithContext(ctx)
-	c.Assert(errors.Is(err, context.Canceled), Equals, true)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
 }
 
-func (s *WinRMSuite) TestClientCloseDelegatesToTransport(c *C) {
+func TestClientCloseDelegatesToTransport(t *testing.T) {
 	requester := &contextRequester{}
 	client := &Client{http: requester}
-	c.Assert(client.Close(), IsNil)
-	c.Assert(requester.closed, Equals, 1)
-	c.Assert((&Client{http: &Requester{}}).Close(), IsNil)
+	if err := client.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if requester.closed != 1 {
+		t.Fatalf("closed = %d, want 1", requester.closed)
+	}
+	if err := (&Client{http: &Requester{}}).Close(); err != nil {
+		t.Fatal(err)
+	}
 }
 
-func (s *WinRMSuite) TestRun(c *C) {
-	ts, host, port, err := runWinRMFakeServer(c, "no input")
-	c.Assert(err, IsNil)
+func TestRun(t *testing.T) {
+	ts, host, port, err := runWinRMFakeServer(t, "no input")
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer ts.Close()
 
 	endpoint := NewEndpoint(host, port, false, false, nil, nil, nil, 0)
 	client, err := NewClient(endpoint, "Administrator", "v3r1S3cre7")
-	c.Assert(err, IsNil)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	var stdout, stderr bytes.Buffer
 	code, err := client.Run("ipconfig /all", &stdout, &stderr)
-	c.Assert(err, IsNil)
-	c.Assert(code, Equals, 123)
-	c.Assert(stdout.String(), Equals, "That's all folks!!!")
-	c.Assert(stderr.String(), Equals, "This is stderr, I'm pretty sure!")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code != 123 {
+		t.Fatalf("code = %d, want 123", code)
+	}
+	if stdout.String() != "That's all folks!!!" {
+		t.Fatalf("stdout = %q, want %q", stdout.String(), "That's all folks!!!")
+	}
+	if stderr.String() != "This is stderr, I'm pretty sure!" {
+		t.Fatalf("stderr = %q, want %q", stderr.String(), "This is stderr, I'm pretty sure!")
+	}
 }
 
-func (s *WinRMSuite) TestRunWithString(c *C) {
-	ts, host, port, err := runWinRMFakeServer(c, "this is the input")
-	c.Assert(err, IsNil)
+func TestRunWithString(t *testing.T) {
+	ts, host, port, err := runWinRMFakeServer(t, "this is the input")
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer ts.Close()
 	endpoint := NewEndpoint(host, port, false, false, nil, nil, nil, 0)
 	client, err := NewClient(endpoint, "Administrator", "v3r1S3cre7")
-	c.Assert(err, IsNil)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	stdout, stderr, code, err := client.RunWithString("ipconfig /all", "this is the input")
-	c.Assert(err, IsNil)
-	c.Assert(code, Equals, 123)
-	c.Assert(stdout, Equals, "That's all folks!!!")
-	c.Assert(stderr, Equals, "This is stderr, I'm pretty sure!")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code != 123 {
+		t.Fatalf("code = %d, want 123", code)
+	}
+	if stdout != "That's all folks!!!" {
+		t.Fatalf("stdout = %q, want %q", stdout, "That's all folks!!!")
+	}
+	if stderr != "This is stderr, I'm pretty sure!" {
+		t.Fatalf("stderr = %q, want %q", stderr, "This is stderr, I'm pretty sure!")
+	}
 }
 
-func (s *WinRMSuite) TestRunPSWithString(c *C) {
-	ts, host, port, err := runWinRMFakeServer(c, "this is the input")
-	c.Assert(err, IsNil)
+func TestRunPSWithString(t *testing.T) {
+	ts, host, port, err := runWinRMFakeServer(t, "this is the input")
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer ts.Close()
 	endpoint := NewEndpoint(host, port, false, false, nil, nil, nil, 0)
 	client, err := NewClient(endpoint, "Administrator", "v3r1S3cre7")
-	c.Assert(err, IsNil)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	stdout, stderr, code, err := client.RunPSWithString("ipconfig /all", "this is the input")
-	c.Assert(err, IsNil)
-	c.Assert(code, Equals, 123)
-	c.Assert(stdout, Equals, "That's all folks!!!")
-	c.Assert(stderr, Equals, "This is stderr, I'm pretty sure!")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code != 123 {
+		t.Fatalf("code = %d, want 123", code)
+	}
+	if stdout != "That's all folks!!!" {
+		t.Fatalf("stdout = %q, want %q", stdout, "That's all folks!!!")
+	}
+	if stderr != "This is stderr, I'm pretty sure!" {
+		t.Fatalf("stderr = %q, want %q", stderr, "This is stderr, I'm pretty sure!")
+	}
 }
 
-func (s *WinRMSuite) TestRunWithInput(c *C) {
-	ts, host, port, err := runWinRMFakeServer(c, "this is the input")
-	c.Assert(err, IsNil)
+func TestRunWithInput(t *testing.T) {
+	ts, host, port, err := runWinRMFakeServer(t, "this is the input")
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer ts.Close()
 
 	endpoint := NewEndpoint(host, port, false, false, nil, nil, nil, 0)
 	client, err := NewClient(endpoint, "Administrator", "v3r1S3cre7")
-	c.Assert(err, IsNil)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	var stdout, stderr bytes.Buffer
 	code, err := client.RunWithInput("ipconfig /all", &stdout, &stderr, strings.NewReader("this is the input"))
-	c.Assert(err, IsNil)
-	c.Assert(code, Equals, 123)
-	c.Assert(stdout.String(), Equals, "That's all folks!!!")
-	c.Assert(stderr.String(), Equals, "This is stderr, I'm pretty sure!")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code != 123 {
+		t.Fatalf("code = %d, want 123", code)
+	}
+	if stdout.String() != "That's all folks!!!" {
+		t.Fatalf("stdout = %q, want %q", stdout.String(), "That's all folks!!!")
+	}
+	if stderr.String() != "This is stderr, I'm pretty sure!" {
+		t.Fatalf("stderr = %q, want %q", stderr.String(), "This is stderr, I'm pretty sure!")
+	}
 }
 
 var cert = `
@@ -269,7 +344,7 @@ oVExlP9JZuW8t5Zoe1tZyQt21xGjO6Kvjm03T+Bsy9AQfB+P2UrU6K0MolI=
 -----END RSA PRIVATE KEY-----
 `[1:]
 
-func (s *WinRMSuite) TestReplaceTransportWithDecorator(c *C) {
+func TestReplaceTransportWithDecorator(t *testing.T) {
 	params := NewParameters("PT60S", "en-US", 153600)
 	params.TransportDecorator = func() Transporter {
 		return &ClientAuthRequest{}
@@ -277,14 +352,19 @@ func (s *WinRMSuite) TestReplaceTransportWithDecorator(c *C) {
 
 	endpoint := NewEndpoint("localhost", 5986, false, false, nil, []byte(cert), []byte(key), 0)
 	client, err := NewClientWithParameters(endpoint, "Administrator", "password", params)
-	c.Assert(err, IsNil)
-	_, ok := client.http.(*ClientAuthRequest)
-	c.Assert(ok, Equals, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := client.http.(*ClientAuthRequest); !ok {
+		t.Fatalf("client.http = %T, want *ClientAuthRequest", client.http)
+	}
 }
 
-func (s *WinRMSuite) TestReplaceDial(c *C) {
-	ts, host, port, err := runWinRMFakeServer(c, "this is the input")
-	c.Assert(err, IsNil)
+func TestReplaceDial(t *testing.T) {
+	ts, host, port, err := runWinRMFakeServer(t, "this is the input")
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer ts.Close()
 
 	normalDialer := (&net.Dialer{
@@ -301,9 +381,14 @@ func (s *WinRMSuite) TestReplaceDial(c *C) {
 
 	endpoint := NewEndpoint(host, port, false, false, nil, nil, nil, 0)
 	client, err := NewClientWithParameters(endpoint, "Administrator", "v3r1S3cre7", params)
-	c.Assert(err, IsNil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var stdout, stderr bytes.Buffer
-	_, err = client.Run("ipconfig /all", &stdout, &stderr)
-	c.Assert(err, IsNil)
-	c.Assert(usedCustomDial, Equals, true)
+	if _, err = client.Run("ipconfig /all", &stdout, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	if !usedCustomDial {
+		t.Fatal("expected custom dialer to be used")
+	}
 }

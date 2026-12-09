@@ -153,14 +153,14 @@ func newKerberosCredentialClient(owner *ClientKerberos) (*client.Client, error) 
 		return newKerberosClientFromKeytab(owner, cfg)
 	}
 	return client.NewWithPassword(owner.Username, owner.Realm, owner.Password, cfg,
-		client.DisablePAFXFAST(true), client.AssumePreAuthentication(true)), nil
+		client.DisablePAReqEncPARep(true), client.AssumePreAuthentication(true)), nil
 }
 
 func newKerberosClientFromCCache(cache *credentials.CCache, cfg *config.Config, source string) (*client.Client, error) {
 	if err := validateAESOnlyCCache(cache); err != nil {
 		return nil, fmt.Errorf("validate %s: %w", source, err)
 	}
-	kerberosClient, err := client.NewFromCCache(cache, cfg, client.DisablePAFXFAST(true))
+	kerberosClient, err := client.NewFromCCache(cache, cfg, client.DisablePAReqEncPARep(true))
 	if err != nil {
 		return nil, fmt.Errorf("create Kerberos client from %s: %w", source, err)
 	}
@@ -189,35 +189,39 @@ func newKerberosClientFromKeytab(owner *ClientKerberos, cfg *config.Config) (*cl
 		return nil, fmt.Errorf("keytab file %q contains no AES keys", owner.KrbKeytab)
 	}
 	return client.NewWithKeytab(owner.Username, owner.Realm, kt, cfg,
-		client.DisablePAFXFAST(true), client.AssumePreAuthentication(true)), nil
+		client.DisablePAReqEncPARep(true), client.AssumePreAuthentication(true)), nil
 }
 
-var aesKerberosEnctypeNames = []string{
-	"aes128-cts-hmac-sha1-96",
-	"aes256-cts-hmac-sha1-96",
-	"aes128-cts-hmac-sha256-128",
-	"aes256-cts-hmac-sha384-192",
+func aesKerberosEnctypeNames() []string {
+	return []string{
+		"aes128-cts-hmac-sha1-96",
+		"aes256-cts-hmac-sha1-96",
+		"aes128-cts-hmac-sha256-128",
+		"aes256-cts-hmac-sha384-192",
+	}
 }
 
-var aesKerberosEnctypeIDs = []int32{
-	etypeID.AES128_CTS_HMAC_SHA1_96,
-	etypeID.AES256_CTS_HMAC_SHA1_96,
-	etypeID.AES128_CTS_HMAC_SHA256_128,
-	etypeID.AES256_CTS_HMAC_SHA384_192,
+func aesKerberosEnctypeIDs() []int32 {
+	return []int32{
+		etypeID.AES128_CTS_HMAC_SHA1_96,
+		etypeID.AES256_CTS_HMAC_SHA1_96,
+		etypeID.AES128_CTS_HMAC_SHA256_128,
+		etypeID.AES256_CTS_HMAC_SHA384_192,
+	}
 }
 
 func enforceAESOnlyKerberosConfig(cfg *config.Config) {
 	cfg.LibDefaults.AllowWeakCrypto = false
-	cfg.LibDefaults.DefaultTktEnctypes = append([]string(nil), aesKerberosEnctypeNames...)
-	cfg.LibDefaults.DefaultTGSEnctypes = append([]string(nil), aesKerberosEnctypeNames...)
-	cfg.LibDefaults.PermittedEnctypes = append([]string(nil), aesKerberosEnctypeNames...)
-	cfg.LibDefaults.DefaultTktEnctypeIDs = append([]int32(nil), aesKerberosEnctypeIDs...)
-	cfg.LibDefaults.DefaultTGSEnctypeIDs = append([]int32(nil), aesKerberosEnctypeIDs...)
-	cfg.LibDefaults.PermittedEnctypeIDs = append([]int32(nil), aesKerberosEnctypeIDs...)
+	cfg.LibDefaults.DefaultTktEnctypes = aesKerberosEnctypeNames()
+	cfg.LibDefaults.DefaultTGSEnctypes = aesKerberosEnctypeNames()
+	cfg.LibDefaults.PermittedEnctypes = aesKerberosEnctypeNames()
+	cfg.LibDefaults.DefaultTktEnctypeIDs = aesKerberosEnctypeIDs()
+	cfg.LibDefaults.DefaultTGSEnctypeIDs = aesKerberosEnctypeIDs()
+	cfg.LibDefaults.PermittedEnctypeIDs = aesKerberosEnctypeIDs()
 }
 
 func isAESKerberosEnctype(keyType int32) bool {
-	return slices.Contains(aesKerberosEnctypeIDs, keyType)
+	return slices.Contains(aesKerberosEnctypeIDs(), keyType)
 }
 
 func validateAESOnlyCCache(cache *credentials.CCache) error {

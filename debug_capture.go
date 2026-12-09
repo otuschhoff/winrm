@@ -19,8 +19,10 @@ import (
 	"unicode/utf8"
 )
 
-var winrmCaptureCounter atomic.Uint64
-var winrmCaptureSink = newCaptureSink()
+var (
+	winrmCaptureCounter atomic.Uint64
+	winrmCaptureSink    = newCaptureSink()
+)
 
 const (
 	debugRedactedValue        = "[REDACTED]"
@@ -303,16 +305,28 @@ func parseCaptureGSSDetails(payload []byte, contentType string) *winrmCaptureGSS
 	details.RRC = int(binary.BigEndian.Uint16(header[6:8]))
 	details.SndSeqNum = binary.BigEndian.Uint64(header[8:16])
 
-	if marker := []byte(";Length="); bytes.Contains(metadata, marker) {
-		lengthText := metadata[bytes.LastIndex(metadata, marker)+len(marker):]
-		if end := bytes.Index(lengthText, []byte("\r\n")); end >= 0 {
-			lengthText = lengthText[:end]
-		}
-		if parsedLength, err := strconv.Atoi(strings.TrimSpace(string(lengthText))); err == nil && parsedLength >= 0 {
-			details.OriginalContentLength = parsedLength
-		}
-	}
+	details.OriginalContentLength = parseCaptureOriginalContentLength(metadata)
 	return details
+}
+
+func parseCaptureOriginalContentLength(metadata []byte) int {
+	if len(metadata) == 0 {
+		return 0
+	}
+	marker := []byte(";Length=")
+	idx := bytes.LastIndex(metadata, marker)
+	if idx < 0 {
+		return 0
+	}
+	lengthText := metadata[idx+len(marker):]
+	if end := bytes.Index(lengthText, []byte("\r\n")); end >= 0 {
+		lengthText = lengthText[:end]
+	}
+	parsedLength, err := strconv.Atoi(strings.TrimSpace(string(lengthText)))
+	if err != nil || parsedLength < 0 {
+		return 0
+	}
+	return parsedLength
 }
 
 func emitWinRMCaptureRecord(exchangeID uint64, direction, phase, representation string, payload []byte, request *http.Request, status int, contentType string, headers http.Header) {

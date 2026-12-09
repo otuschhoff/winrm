@@ -2,35 +2,29 @@ package soap
 
 import (
 	"testing"
-
-	. "gopkg.in/check.v1"
 )
 
-// Hook up gocheck into the "go test" runner.
-func Test(t *testing.T) { TestingT(t) }
-
-type MySuite struct{}
-
-var _ = Suite(&MySuite{})
-
-func (s *MySuite) TestNewHeader(c *C) {
+func TestNewHeader(t *testing.T) {
 	ho := NewHeaderOption("WINRS_CODEPAGE", "65001")
-	c.Assert(ho.key, Equals, "WINRS_CODEPAGE")
-	c.Assert(ho.value, Equals, "65001")
+	if ho.key != "WINRS_CODEPAGE" {
+		t.Fatalf("key = %q, want %q", ho.key, "WINRS_CODEPAGE")
+	}
+	if ho.value != "65001" {
+		t.Fatalf("value = %q, want %q", ho.value, "65001")
+	}
 }
 
-func initDocument() (h *SoapHeader) {
+func initDocument() *SoapHeader {
 	doc := CreateDocument()
 	doc.PrettyPrint = true
 	e := CreateElement("Envelope")
 	doc.SetRoot(e)
 	AddUsualNamespaces(e)
 	DOM_NS_SOAP_ENV.SetTo(e)
-	h = &SoapHeader{message: &SoapMessage{document: doc, envelope: e}}
-	return
+	return &SoapHeader{message: &SoapMessage{document: doc, envelope: e}}
 }
 
-func (s *MySuite) TestHeaderBuild(c *C) {
+func TestHeaderBuild(t *testing.T) {
 	h := initDocument()
 	msg := h.To("http://winrm:5985/wsman").ReplyTo("http://schemas.xmlsoap.org/ws/2004/08/addressing/role/anonymous").MaxEnvelopeSize(153600).Id("1-2-3-4").Locale("en_US").Timeout("PT60S").
 		Action("http://schemas.xmlsoap.org/ws/2004/09/transfer/Create").Build()
@@ -52,10 +46,12 @@ func (s *MySuite) TestHeaderBuild(c *C) {
 </env:Envelope>
 `
 
-	c.Check(msg.String(), Equals, expected)
+	if msg.String() != expected {
+		t.Errorf("got:\n%s\nwant:\n%s", msg.String(), expected)
+	}
 }
 
-func (s *MySuite) TestOtherHeaderBuild(c *C) {
+func TestOtherHeaderBuild(t *testing.T) {
 	h := initDocument()
 	msg := h.To("http://winrm:5985/wsman").ReplyTo("http://schemas.xmlsoap.org/ws/2004/08/addressing/role/anonymous").MaxEnvelopeSize(153600).Id("1-2-3-4").Locale("en_US").Timeout("PT60S").Action("http://schemas.xmlsoap.org/ws/2004/09/transfer/Delete").ShellId("shell-id").ResourceURI("http://schemas.microsoft.com/wbem/wsman/1/windows/shell/cmd").Build()
 
@@ -80,10 +76,12 @@ func (s *MySuite) TestOtherHeaderBuild(c *C) {
 </env:Envelope>
 `
 
-	c.Check(msg.String(), Equals, expected)
+	if msg.String() != expected {
+		t.Errorf("got:\n%s\nwant:\n%s", msg.String(), expected)
+	}
 }
 
-func (s *MySuite) TestAddOptionHeaderBuild(c *C) {
+func TestAddOptionHeaderBuild(t *testing.T) {
 	h := initDocument()
 	msg := h.To("http://winrm:5985/wsman").ReplyTo("http://schemas.xmlsoap.org/ws/2004/08/addressing/role/anonymous").MaxEnvelopeSize(153600).Id("1-2-3-4").Locale("en_US").Timeout("PT60S").Action("http://schemas.microsoft.com/wbem/wsman/1/windows/shell/Command").ResourceURI("http://schemas.microsoft.com/wbem/wsman/1/windows/shell/cmd").ShellId("shell-id").AddOption(NewHeaderOption("WINRS_CONSOLEMODE_STDIN", "TRUE")).AddOption(NewHeaderOption("WINRS_SKIP_CMD_SHELL", "FALSE")).Build()
 
@@ -112,10 +110,12 @@ func (s *MySuite) TestAddOptionHeaderBuild(c *C) {
 </env:Envelope>
 `
 
-	c.Check(msg.String(), Equals, expected)
+	if msg.String() != expected {
+		t.Errorf("got:\n%s\nwant:\n%s", msg.String(), expected)
+	}
 }
 
-func (s *MySuite) TestOptionsHeaderBuild(c *C) {
+func TestOptionsHeaderBuild(t *testing.T) {
 	h := initDocument()
 	msg := h.To("http://winrm:5985/wsman").ReplyTo("http://schemas.xmlsoap.org/ws/2004/08/addressing/role/anonymous").MaxEnvelopeSize(153600).Id("1-2-3-4").Locale("en_US").Timeout("PT60S").
 		Action("http://schemas.microsoft.com/wbem/wsman/1/windows/shell/Command").ResourceURI("http://schemas.microsoft.com/wbem/wsman/1/windows/shell/cmd").ShellId("shell-id").
@@ -146,5 +146,7 @@ func (s *MySuite) TestOptionsHeaderBuild(c *C) {
 </env:Envelope>
 `
 
-	c.Check(msg.String(), Equals, expected)
+	if msg.String() != expected {
+		t.Errorf("got:\n%s\nwant:\n%s", msg.String(), expected)
+	}
 }

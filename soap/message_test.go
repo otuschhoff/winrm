@@ -1,10 +1,10 @@
 package soap
 
 import (
-	. "gopkg.in/check.v1"
+	"testing"
 )
 
-func (s *MySuite) TestNewMessage(c *C) {
+func TestNewMessage(t *testing.T) {
 	message := NewMessage()
 	defer message.Free()
 	message.Doc().PrettyPrint = true
@@ -51,5 +51,7 @@ func (s *MySuite) TestNewMessage(c *C) {
 </env:Envelope>
 `
 
-	c.Check(message.String(), Equals, expected)
+	if message.String() != expected {
+		t.Errorf("got:\n%s\nwant:\n%s", message.String(), expected)
+	}
 }

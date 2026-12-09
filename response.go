@@ -52,10 +52,12 @@ func (e *SOAPFaultError) Error() string {
 	return "WS-Management fault: " + detail
 }
 
+// Is reports whether the SOAP fault matches target (such as ErrOperationTimeout).
 func (e *SOAPFaultError) Is(target error) bool {
 	return target == ErrOperationTimeout && e.WSManCode == operationTimeoutCode
 }
 
+// ExecuteCommandError describes a failure parsing a WinRM command or shell response.
 type ExecuteCommandError struct {
 	Inner error
 	Body  string
@@ -69,8 +71,9 @@ func (e *ExecuteCommandError) Error() string {
 	return e.Inner.Error()
 }
 
-func (b *ExecuteCommandError) Unwrap() error {
-	return b.Inner
+// Unwrap returns the underlying error.
+func (e *ExecuteCommandError) Unwrap() error {
+	return e.Inner
 }
 
 type parsedOutputStream struct {
@@ -361,12 +364,14 @@ func parseResponseID(response, expectedAction, idName string, extract func(*pars
 	return id, nil
 }
 
+// ParseOpenShellResponse extracts the ShellId from a WS-Transfer CreateResponse envelope.
 func ParseOpenShellResponse(response string) (string, error) {
 	return parseResponseID(response, createResponseAction, "ShellId", func(env *parsedSOAPEnvelope) (string, bool) {
 		return env.shellID, env.hasShellID
 	})
 }
 
+// ParseExecuteCommandResponse extracts the CommandId from a WS-Man CommandResponse envelope.
 func ParseExecuteCommandResponse(response string) (string, error) {
 	return parseResponseID(response, commandResponseAction, "CommandId", func(env *parsedSOAPEnvelope) (string, bool) {
 		return env.commandID, env.hasCommandID
@@ -470,7 +475,7 @@ func outputCompletion(env *parsedSOAPEnvelope) (bool, int, error) {
 
 func writeOutputStreamBytes(writer io.Writer, stream string, encoded, decodeBuf []byte) ([]byte, error) {
 	needed := base64.StdEncoding.DecodedLen(len(encoded))
-	if cap(decodeBuf) < needed {
+	if decodeBuf == nil || cap(decodeBuf) < needed {
 		decodeBuf = make([]byte, needed)
 	} else {
 		decodeBuf = decodeBuf[:needed]

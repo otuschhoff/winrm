@@ -1,19 +1,31 @@
 package winrm
 
 import (
-	. "gopkg.in/check.v1"
+	"testing"
 )
 
-func (s *WinRMSuite) TestDefaultParameters(c *C) {
+func TestDefaultParameters(t *testing.T) {
 	params := DefaultParameters
-	c.Assert(params.Locale, Equals, "en-US")
-	c.Assert(params.Timeout, Equals, "PT60S")
-	c.Assert(params.EnvelopeSize, Equals, 153600)
+	if params.Locale != "en-US" {
+		t.Fatalf("Locale = %q, want %q", params.Locale, "en-US")
+	}
+	if params.Timeout != "PT60S" {
+		t.Fatalf("Timeout = %q, want %q", params.Timeout, "PT60S")
+	}
+	if params.EnvelopeSize != 153600 {
+		t.Fatalf("EnvelopeSize = %d, want %d", params.EnvelopeSize, 153600)
+	}
 }
 
-func (s *WinRMSuite) TestParameters(c *C) {
+func TestParameters(t *testing.T) {
 	params := NewParameters("PT120S", "fr-FR", 128)
-	c.Assert(params.Locale, Equals, "fr-FR")
-	c.Assert(params.Timeout, Equals, "PT120S")
-	c.Assert(params.EnvelopeSize, Equals, 128)
+	if params.Locale != "fr-FR" {
+		t.Fatalf("Locale = %q, want %q", params.Locale, "fr-FR")
+	}
+	if params.Timeout != "PT120S" {
+		t.Fatalf("Timeout = %q, want %q", params.Timeout, "PT120S")
+	}
+	if params.EnvelopeSize != 128 {
+		t.Fatalf("EnvelopeSize = %d, want %d", params.EnvelopeSize, 128)
+	}
 }

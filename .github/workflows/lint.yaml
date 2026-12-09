@@ -1,12 +1,23 @@
-name: Lint (golangci-lint)
+name: Lint & Security
+
 on:
+  workflow_dispatch:
+  push:
+    branches:
+      - master
+      - main
   pull_request:
     paths:
       - '**.go'
+      - go.mod
+      - go.sum
+      - .golangci.yml
+      - .custom-gcl.yml
+      - '.github/workflows/lint.yaml'
 
 jobs:
   golangci-lint:
-    name: Run golangci-lint
+    name: Run golangci-lint (custom + NilAway)
     runs-on: ubuntu-latest
     steps:
       - name: Check out code into the Go module directory
@@ -18,11 +29,27 @@ jobs:
           go-version-file: go.mod
           check-latest: true
 
-      - name: Run golangci-lint
-        uses: golangci/golangci-lint-action@v3
+      - name: Install golangci-lint v2.15.0 and build custom binary
+        run: |
+          go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
+          golangci-lint custom
+
+      - name: Run golangci-lint-report
+        run: ./golangci-lint-report run --config .golangci.yml --timeout=10m
+
+  govulncheck:
+    name: Run govulncheck
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
         with:
-          version: latest
-          skip-cache: true
-          only-new-issues: false
-          args: --verbose --timeout=10m
+          go-version-file: go.mod
+          check-latest: true
+
+      - name: Run govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 

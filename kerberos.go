@@ -9,6 +9,7 @@ import (
 	"net/url"
 
 	"github.com/otuschhoff/gokrb5/v8/credentials"
+
 	"github.com/otuschhoff/winrm/soap"
 )
 
@@ -50,6 +51,7 @@ type Settings struct {
 	WinRMPassCredentials bool
 }
 
+// ClientKerberos implements a pure-Go Kerberos/SPNEGO WinRM transport.
 type ClientKerberos struct {
 	clientRequest
 	Username string
@@ -70,6 +72,7 @@ type ClientKerberos struct {
 	session           *kerberosSession
 }
 
+// NewClientKerberos constructs a Kerberos transport from Settings.
 func NewClientKerberos(settings *Settings) *ClientKerberos {
 	return &ClientKerberos{
 		Username:          settings.WinRMUsername,
@@ -102,6 +105,7 @@ func NewClientKerberosWithProxyFunc(settings *Settings, proxyfunc func(*http.Req
 	return transport
 }
 
+// Transport initializes the underlying HTTP transport and Kerberos session for endpoint.
 func (c *ClientKerberos) Transport(endpoint *Endpoint) error {
 	if c.session != nil {
 		return errors.New("Kerberos transport is already initialized")
@@ -117,6 +121,7 @@ func (c *ClientKerberos) Transport(endpoint *Endpoint) error {
 	return nil
 }
 
+// Post sends a Kerberos-authenticated SOAP request using a background context.
 func (c *ClientKerberos) Post(clt *Client, request *soap.SoapMessage) (string, error) {
 	return c.PostContext(context.Background(), clt, request)
 }

@@ -83,7 +83,7 @@ func TestKerberosConfigurationErrorHint(t *testing.T) {
 func TestKerberosUsernameAndRealmHints(t *testing.T) {
 	t.Setenv("WINRM_PASSWORD", "representative-test-password")
 	configuration := filepath.Join(t.TempDir(), "krb5.conf")
-	if err := os.WriteFile(configuration, []byte("[libdefaults]\n"), 0600); err != nil {
+	if err := os.WriteFile(configuration, []byte("[libdefaults]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for _, tt := range []struct {
@@ -135,7 +135,7 @@ func TestBasicHTTPErrorPresentation(t *testing.T) {
 			t.Fatal(err)
 		}
 		caPath := filepath.Join(t.TempDir(), "ca.pem")
-		if err := os.WriteFile(caPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600); err != nil {
+		if err := os.WriteFile(caPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

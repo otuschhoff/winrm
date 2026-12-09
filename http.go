@@ -96,7 +96,7 @@ func readBoundedResponseBody(reader io.Reader, limit int) ([]byte, error) {
 	}
 	body, err := io.ReadAll(io.LimitReader(reader, readLimit))
 	if err != nil {
-		return body, err
+		return body, fmt.Errorf("read response body: %w", err)
 	}
 	if len(body) > limit {
 		return body, fmt.Errorf("response body exceeds limit %d", limit)
@@ -149,8 +149,9 @@ func buildHTTPTransport(
 		ResponseHeaderTimeout: endpoint.Timeout,
 	}
 	if dial != nil {
-		transport.DialContext = nil
-		transport.Dial = dial
+		transport.DialContext = func(_ context.Context, network, addr string) (net.Conn, error) {
+			return dial(network, addr)
+		}
 	}
 
 	return transport, nil

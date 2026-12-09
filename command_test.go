@@ -14,13 +14,14 @@ import (
 	"time"
 
 	"github.com/otuschhoff/winrm/soap"
-	. "gopkg.in/check.v1"
 )
 
-func (s *WinRMSuite) TestExecuteCommand(c *C) {
+func TestExecuteCommand(t *testing.T) {
 	endpoint := NewEndpoint("localhost", 5985, false, false, nil, nil, nil, 0)
 	client, err := NewClient(endpoint, "Administrator", "v3r1S3cre7")
-	c.Assert(err, IsNil)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	shell := &Shell{client: client, id: "67A74734-DD32-4F10-89DE-49A060483810"}
 	count := 0
@@ -28,44 +29,51 @@ func (s *WinRMSuite) TestExecuteCommand(c *C) {
 	r.http = func(client *Client, message *soap.SoapMessage) (string, error) {
 		switch count {
 		case 0:
-			{
-				c.Assert(message.String(), Contains, "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/Command")
-				count = 1
-				return executeCommandResponse, nil
+			if !strings.Contains(message.String(), "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/Command") {
+				t.Errorf("expected Command action in %s", message.String())
 			}
+			count = 1
+			return executeCommandResponse, nil
 		case 1:
-			{
-				c.Assert(message.String(), Contains, "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/Receive")
-				count = 2
-				return outputResponse, nil
+			if !strings.Contains(message.String(), "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/Receive") {
+				t.Errorf("expected Receive action in %s", message.String())
 			}
+			count = 2
+			return outputResponse, nil
 		default:
-			{
-				return doneCommandResponse, nil
-			}
+			return doneCommandResponse, nil
 		}
 	}
 	client.http = &r
-	command, _ := shell.Execute("ipconfig /all")
+	command, err := shell.Execute("ipconfig /all")
+	if err != nil {
+		t.Fatal(err)
+	}
 	var stdout, stderr bytes.Buffer
 	var wg sync.WaitGroup
 	f := func(b *bytes.Buffer, r *commandReader) {
-		wg.Add(1)
 		defer wg.Done()
 		_, _ = io.Copy(b, r)
 	}
+	wg.Add(2)
 	go f(&stdout, command.Stdout)
 	go f(&stderr, command.Stderr)
 	command.Wait()
 	wg.Wait()
-	c.Assert(stdout.String(), Equals, "That's all folks!!!")
-	c.Assert(stderr.String(), Equals, "This is stderr, I'm pretty sure!")
+	if stdout.String() != "That's all folks!!!" {
+		t.Fatalf("stdout = %q, want %q", stdout.String(), "That's all folks!!!")
+	}
+	if stderr.String() != "This is stderr, I'm pretty sure!" {
+		t.Fatalf("stderr = %q, want %q", stderr.String(), "This is stderr, I'm pretty sure!")
+	}
 }
 
-func (s *WinRMSuite) TestStdinCommand(c *C) {
+func TestStdinCommand(t *testing.T) {
 	endpoint := NewEndpoint("localhost", 5985, false, false, nil, nil, nil, 0)
 	client, err := NewClient(endpoint, "Administrator", "v3r1S3cre7")
-	c.Assert(err, IsNil)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	shell := &Shell{
 		client: client,
@@ -76,7 +84,9 @@ func (s *WinRMSuite) TestStdinCommand(c *C) {
 	r := Requester{}
 	r.http = func(client *Client, message *soap.SoapMessage) (string, error) {
 		if strings.Contains(message.String(), "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/Send") {
-			c.Assert(message.String(), Contains, "c3RhbmRhcmQgaW5wdXQ=")
+			if !strings.Contains(message.String(), "c3RhbmRhcmQgaW5wdXQ=") {
+				t.Errorf("expected base64 stdin in %s", message.String())
+			}
 			return "", nil
 		}
 		if strings.Contains(message.String(), "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/Command") {
@@ -89,19 +99,23 @@ func (s *WinRMSuite) TestStdinCommand(c *C) {
 		}
 	}
 	client.http = &r
-	command, _ := shell.Execute("ipconfig /all")
+	command, err := shell.Execute("ipconfig /all")
+	if err != nil {
+		t.Fatal(err)
+	}
 	_, _ = command.Stdin.Write([]byte("standard input"))
-	// slurp output from command
 	var outWriter, errWriter bytes.Buffer
 	go func() { _, _ = io.Copy(&outWriter, command.Stdout) }()
 	go func() { _, _ = io.Copy(&errWriter, command.Stderr) }()
 	command.Wait()
 }
 
-func (s *WinRMSuite) TestStdinWriteClose(c *C) {
+func TestStdinWriteClose(t *testing.T) {
 	endpoint := NewEndpoint("localhost", 5985, false, false, nil, nil, nil, 0)
 	client, err := NewClient(endpoint, "Administrator", "v3r1S3cre7")
-	c.Assert(err, IsNil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	client.Parameters.EnvelopeSize = 1400
 	shell := &Shell{client: client, id: "SHELLID"}
 	command := &Command{client: client, shell: shell, id: "COMMANDID"}
@@ -117,16 +131,30 @@ func (s *WinRMSuite) TestStdinWriteClose(c *C) {
 
 	payload := []byte(strings.Repeat("123456", 100))
 	written, err := command.Stdin.WriteClose(payload)
-	c.Assert(err, IsNil)
-	c.Assert(written, Equals, len(payload))
-	c.Assert(len(requests) > 1, Equals, true)
-	for _, request := range requests {
-		c.Assert(len(request) <= client.Parameters.EnvelopeSize, Equals, true)
+	if err != nil {
+		t.Fatal(err)
 	}
-	c.Assert(requests[len(requests)-2], Not(Contains), `End="true"`)
-	c.Assert(requests[len(requests)-1], Contains, `End="true"`)
+	if written != len(payload) {
+		t.Fatalf("written = %d, want %d", written, len(payload))
+	}
+	if len(requests) <= 1 {
+		t.Fatalf("len(requests) = %d, want > 1", len(requests))
+	}
+	for _, request := range requests {
+		if len(request) > client.Parameters.EnvelopeSize {
+			t.Fatalf("request len %d exceeds envelope size %d", len(request), client.Parameters.EnvelopeSize)
+		}
+	}
+	if strings.Contains(requests[len(requests)-2], `End="true"`) {
+		t.Fatal("non-final request unexpectedly contains End=\"true\"")
+	}
+	if !strings.Contains(requests[len(requests)-1], `End="true"`) {
+		t.Fatal("final request missing End=\"true\"")
+	}
 	_, err = command.Stdin.Write([]byte("later"))
-	c.Assert(err, Equals, io.ErrClosedPipe)
+	if !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("err = %v, want io.ErrClosedPipe", err)
+	}
 }
 
 func TestCommandInputEnvelopeSizing(t *testing.T) {
@@ -278,10 +306,12 @@ func decodeInputRequests(t *testing.T, requests []string, envelopeSize int) ([]b
 	return decoded.Bytes(), eofCount
 }
 
-func (s *WinRMSuite) TestCommandExitCode(c *C) {
+func TestCommandExitCode(t *testing.T) {
 	endpoint := NewEndpoint("localhost", 5985, false, false, nil, nil, nil, 0)
 	client, err := NewClient(endpoint, "Administrator", "v3r1S3cre7")
-	c.Assert(err, IsNil)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	shell := &Shell{
 		client: client,
@@ -298,23 +328,30 @@ func (s *WinRMSuite) TestCommandExitCode(c *C) {
 		case 1:
 			return doneCommandResponse, nil
 		default:
-			c.Log("Mimicking some observed Windows behavior where only the first 'done' response has the actual exit code and 0 afterwards")
+			t.Log("Mimicking some observed Windows behavior where only the first 'done' response has the actual exit code and 0 afterwards")
 			return doneCommandExitCode0Response, nil
 		}
 	}
 	client.http = &r
-	command, _ := shell.Execute("ipconfig /all")
+	command, err := shell.Execute("ipconfig /all")
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	command.Wait()
 	<-time.After(time.Second) // to make the test fail if fetchOutput races to re-set the exit code
 
-	c.Assert(command.ExitCode(), Equals, 123)
+	if command.ExitCode() != 123 {
+		t.Fatalf("ExitCode() = %d, want 123", command.ExitCode())
+	}
 }
 
-func (s *WinRMSuite) TestCloseCommandStopsFetch(c *C) {
+func TestCloseCommandStopsFetch(t *testing.T) {
 	endpoint := NewEndpoint("localhost", 5985, false, false, nil, nil, nil, 0)
 	client, err := NewClient(endpoint, "Administrator", "v3r1S3cre7")
-	c.Assert(err, IsNil)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	shell := &Shell{client: client, id: "67A74734-DD32-4F10-89DE-49A060483810"}
 
@@ -323,139 +360,141 @@ func (s *WinRMSuite) TestCloseCommandStopsFetch(c *C) {
 	r.http = func(client *Client, message *soap.SoapMessage) (string, error) {
 		switch {
 		case strings.Contains(message.String(), "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/Receive"):
-			c.Log("Request for command output received by server")
-			r := <-httpChan
-			c.Log("Returning command output")
-			return r, nil
+			t.Log("Request for command output received by server")
+			resp := <-httpChan
+			t.Log("Returning command output")
+			return resp, nil
 		case strings.Contains(message.String(), "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/Command"):
 			return executeCommandResponse, nil
 		case strings.Contains(message.String(), "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/Signal"):
-			c.Log("Signal message received by server")
-			return "", nil // response is not used
+			t.Log("Signal message received by server")
+			return "", nil
 		default:
-			c.Logf("Unexpected message: %s", message)
+			t.Logf("Unexpected message: %s", message)
 			return "", nil
 		}
 	}
 	client.http = &r
-	command, _ := shell.Execute("ipconfig /all")
-	// need to be reading Stdout/Stderr, otherwise, the writes to these are blocking...
+	command, err := shell.Execute("ipconfig /all")
+	if err != nil {
+		t.Fatal(err)
+	}
 	go func() { _, _ = io.ReadAll(command.Stdout) }()
 	go func() { _, _ = io.ReadAll(command.Stderr) }()
 
-	httpChan <- outputResponse // wait for command to enter fetch/slurp
+	httpChan <- outputResponse
 
-	command.Close()
+	_ = command.Close()
 
 	select {
-	case httpChan <- outputResponse: // return to fetch from slurp
-		c.Log("Fetch loop 'drained' one last response before realizing that the command is now closed")
+	case httpChan <- outputResponse:
+		t.Log("Fetch loop 'drained' one last response before realizing that the command is now closed")
 	case <-time.After(1 * time.Second):
-		c.Log("no poll within one second, fetch may have stopped")
+		t.Log("no poll within one second, fetch may have stopped")
 	}
 
 	select {
 	case httpChan <- outputResponse:
-		c.Log("Fetch loop is still polling after command.Close()")
-		c.FailNow()
+		t.Fatal("Fetch loop is still polling after command.Close()")
 	case <-time.After(1 * time.Second):
-		c.Log("no poll within one second, assuming fetch has stopped")
+		t.Log("no poll within one second, assuming fetch has stopped")
 	}
 }
 
-func (s *WinRMSuite) TestConnectionTimeout(c *C) {
+func TestConnectionTimeout(t *testing.T) {
 	count := 0
 	ts, host, port, err := StartTestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(2 * time.Second)
 		w.Header().Set("Content-Type", "application/soap+xml")
 		switch count {
 		case 0:
-			{
-				count = 1
-				fmt.Fprintln(w, executeCommandResponse)
-			}
+			count = 1
+			_, _ = fmt.Fprintln(w, executeCommandResponse)
 		case 1:
-			{
-				count = 2
-				fmt.Fprintln(w, outputResponse)
-			}
+			count = 2
+			_, _ = fmt.Fprintln(w, outputResponse)
 		default:
-			{
-				fmt.Fprintln(w, doneCommandResponse)
-			}
+			_, _ = fmt.Fprintln(w, doneCommandResponse)
 		}
 	}))
 	if err != nil {
-		c.Error(err)
+		t.Fatal(err)
 	}
 	defer ts.Close()
 
 	endpoint := NewEndpoint(host, port, false, false, nil, nil, nil, 1*time.Second)
 	client, err := NewClient(endpoint, "Administrator", "v3r1S3cre7")
-	c.Assert(err, IsNil)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	shell := &Shell{client: client, id: "67A74734-DD32-4F10-89DE-49A060483810"}
 	_, err = shell.Execute("ipconfig /all")
-	c.Assert(err, ErrorMatches, ".*timeout.*")
+	if err == nil || !strings.Contains(err.Error(), "timeout") {
+		t.Fatalf("err = %v, want timeout", err)
+	}
 }
 
-func (s *WinRMSuite) TestOperationTimeoutSupport(c *C) {
+func TestOperationTimeoutSupport(t *testing.T) {
 	count := 0
 	ts, host, port, err := StartTestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/soap+xml")
 		switch count {
 		case 0:
-			{
-				count = 1
-				fmt.Fprintln(w, executeCommandResponse)
-			}
+			count = 1
+			_, _ = fmt.Fprintln(w, executeCommandResponse)
 		case 1:
-			{
-				count = 2
-				w.WriteHeader(500)
-				fmt.Fprintln(w, operationTimeoutResponse)
-			}
+			count = 2
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = fmt.Fprintln(w, operationTimeoutResponse)
 		case 2:
-			{
-				count = 3
-				fmt.Fprintln(w, outputResponse)
-			}
+			count = 3
+			_, _ = fmt.Fprintln(w, outputResponse)
 		default:
-			{
-				fmt.Fprintln(w, doneCommandResponse)
-			}
+			_, _ = fmt.Fprintln(w, doneCommandResponse)
 		}
 	}))
 	if err != nil {
-		c.Error(err)
+		t.Fatal(err)
 	}
 	defer ts.Close()
 
 	endpoint := NewEndpoint(host, port, false, false, nil, nil, nil, 0)
 	client, err := NewClient(endpoint, "Administrator", "v3r1S3cre7")
-	c.Assert(err, IsNil)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	shell := &Shell{client: client, id: "67A74734-DD32-4F10-89DE-49A060483810"}
-	command, _ := shell.Execute("ipconfig /all")
+	command, err := shell.Execute("ipconfig /all")
+	if err != nil {
+		t.Fatal(err)
+	}
 	var stdout, stderr bytes.Buffer
 	var wg sync.WaitGroup
 	f := func(b *bytes.Buffer, r *commandReader) {
-		wg.Add(1)
 		defer wg.Done()
 		_, _ = io.Copy(b, r)
 	}
+	wg.Add(2)
 	go f(&stdout, command.Stdout)
 	go f(&stderr, command.Stderr)
 	command.Wait()
 	wg.Wait()
-	c.Assert(stdout.String(), Equals, "That's all folks!!!")
-	c.Assert(stderr.String(), Equals, "This is stderr, I'm pretty sure!")
+	if stdout.String() != "That's all folks!!!" {
+		t.Fatalf("stdout = %q, want %q", stdout.String(), "That's all folks!!!")
+	}
+	if stderr.String() != "This is stderr, I'm pretty sure!" {
+		t.Fatalf("stderr = %q, want %q", stderr.String(), "This is stderr, I'm pretty sure!")
+	}
 }
 
-func (s *WinRMSuite) TestPermanentSOAPFaultStopsReceive(c *C) {
+func TestPermanentSOAPFaultStopsReceive(t *testing.T) {
 	endpoint := NewEndpoint("localhost", 5985, false, false, nil, nil, nil, 0)
 	client, err := NewClient(endpoint, "Administrator", "v3r1S3cre7")
-	c.Assert(err, IsNil)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	receiveCount := 0
 	r := Requester{}
@@ -472,19 +511,29 @@ func (s *WinRMSuite) TestPermanentSOAPFaultStopsReceive(c *C) {
 	}
 	client.http = &r
 	command, err := client.NewShell("SHELLID").Execute("hostname")
-	c.Assert(err, IsNil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	command.Wait()
 
 	var fault *SOAPFaultError
-	c.Assert(errors.As(command.Error(), &fault), Equals, true)
-	c.Assert(errors.Is(command.Error(), ErrOperationTimeout), Equals, false)
-	c.Assert(receiveCount, Equals, 1)
+	if !errors.As(command.Error(), &fault) {
+		t.Fatalf("command.Error() = %v, want *SOAPFaultError", command.Error())
+	}
+	if errors.Is(command.Error(), ErrOperationTimeout) {
+		t.Fatal("permanent fault matched ErrOperationTimeout")
+	}
+	if receiveCount != 1 {
+		t.Fatalf("receiveCount = %d, want 1", receiveCount)
+	}
 }
 
-func (s *WinRMSuite) TestMultipleOperationTimeoutsRetryUntilCompletion(c *C) {
+func TestMultipleOperationTimeoutsRetryUntilCompletion(t *testing.T) {
 	endpoint := NewEndpoint("localhost", 5985, false, false, nil, nil, nil, 0)
 	client, err := NewClient(endpoint, "Administrator", "v3r1S3cre7")
-	c.Assert(err, IsNil)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	receiveCount := 0
 	r := Requester{}
@@ -504,21 +553,30 @@ func (s *WinRMSuite) TestMultipleOperationTimeoutsRetryUntilCompletion(c *C) {
 	}
 	client.http = &r
 	command, err := client.NewShell("SHELLID").Execute("hostname")
-	c.Assert(err, IsNil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	command.Wait()
 
-	c.Assert(command.Error(), IsNil)
-	c.Assert(command.ExitCode(), Equals, 123)
-	c.Assert(receiveCount, Equals, 4)
+	if command.Error() != nil {
+		t.Fatalf("command.Error() = %v, want nil", command.Error())
+	}
+	if command.ExitCode() != 123 {
+		t.Fatalf("ExitCode() = %d, want 123", command.ExitCode())
+	}
+	if receiveCount != 4 {
+		t.Fatalf("receiveCount = %d, want 4", receiveCount)
+	}
 }
 
-func (s *WinRMSuite) TestEOFError(c *C) {
+func TestEOFError(t *testing.T) {
 	count := 0
 	endpoint := NewEndpoint("localhost", 5985, false, false, nil, nil, nil, 0)
 	client, err := NewClient(endpoint, "Administrator", "v3r1S3cre7")
-	c.Assert(err, IsNil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	r := Requester{}
-	// simulating a dropped client connection
 	r.http = func(client *Client, message *soap.SoapMessage) (string, error) {
 		defer func() { count++ }()
 		switch count {
@@ -532,9 +590,16 @@ func (s *WinRMSuite) TestEOFError(c *C) {
 	}
 	client.http = &r
 	shell := &Shell{client: client, id: "67A74734-DD32-4F10-89DE-49A060483810"}
-	command, _ := shell.Execute("ipconfig /all")
+	command, err := shell.Execute("ipconfig /all")
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	command.Wait()
-	c.Assert(command.exitCode, Equals, 16001)
-	c.Assert(command.err.Error(), Contains, "EOF")
+	if command.exitCode != 16001 {
+		t.Fatalf("exitCode = %d, want 16001", command.exitCode)
+	}
+	if command.err == nil || !strings.Contains(command.err.Error(), "EOF") {
+		t.Fatalf("command.err = %v, want EOF", command.err)
+	}
 }

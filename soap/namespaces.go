@@ -42,6 +42,7 @@ var (
 	DOM_NS_WSMAN_FAULT = Namespace{Prefix: NSP_WSMAN_FAULT, Uri: NS_WSMAN_FAULT}
 )
 
+// MostUsed lists the namespaces declared on every SOAP Envelope root element.
 var MostUsed = [...]Namespace{
 	DOM_NS_SOAP_ENV,
 	DOM_NS_ADDRESSING,
@@ -50,6 +51,7 @@ var MostUsed = [...]Namespace{
 	DOM_NS_WSMAN_MSFT,
 }
 
+// AddUsualNamespaces declares MostUsed XML namespaces on node.
 func AddUsualNamespaces(node *Element) {
 	for _, ns := range MostUsed {
 		node.DeclareNamespace(ns)

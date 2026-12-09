@@ -13,9 +13,11 @@ import (
 	"sync/atomic"
 )
 
-var httpDebugEnabled atomic.Bool
-var httpDebugUnsafe atomic.Bool
-var httpDebugCounter atomic.Uint64
+var (
+	httpDebugEnabled atomic.Bool
+	httpDebugUnsafe  atomic.Bool
+	httpDebugCounter atomic.Uint64
+)
 
 // SetHTTPDebug enables or disables verbose HTTP request/response logging.
 func SetHTTPDebug(enabled bool) {
@@ -168,14 +170,17 @@ func readRequestBodyForDebug(req *http.Request) ([]byte, error) {
 	}
 	body, err := req.GetBody()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("get debug request body: %w", err)
 	}
 	data, readErr := io.ReadAll(body)
 	closeErr := body.Close()
 	if readErr != nil {
 		return data, errors.Join(readErr, closeErr)
 	}
-	return data, closeErr
+	if closeErr != nil {
+		return data, fmt.Errorf("close debug request body: %w", closeErr)
+	}
+	return data, nil
 }
 
 func dumpHeaders(id uint64, headers http.Header, unsafe bool) {

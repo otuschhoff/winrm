@@ -46,7 +46,8 @@ func TestResolveTargetFailures(t *testing.T) {
 		names []string
 		err   error
 	}{
-		{err: sentinel}, {},
+		{err: sentinel},
+		{},
 		{names: []string{"", ".", "192.0.2.47", "2001:db8::47", "-bad.example.com", "bad-.example.com", "bad..example.com", "bad/name", "bad@name"}},
 	} {
 		_, err := resolveTarget(context.Background(), options{host: "192.0.2.47", timeout: time.Second},
@@ -82,7 +83,7 @@ func TestResolveTargetFailures(t *testing.T) {
 func TestIPKerberosIdentity(t *testing.T) {
 	t.Setenv("WINRM_PASSWORD", "representative-test-password")
 	configPath := filepath.Join(t.TempDir(), "krb5.conf")
-	if err := os.WriteFile(configPath, []byte("[libdefaults]\n default_realm = EXAMPLE.COM\n"), 0600); err != nil {
+	if err := os.WriteFile(configPath, []byte("[libdefaults]\n default_realm = EXAMPLE.COM\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	o, err := parseOptions([]string{"-krb-config", configPath, "alice@192.0.2.47"}, io.Discard)

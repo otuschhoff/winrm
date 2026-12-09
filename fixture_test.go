@@ -11,8 +11,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-
-	. "gopkg.in/check.v1"
+	"testing"
 )
 
 var (
@@ -97,41 +96,6 @@ var (
 	operationTimeoutResponse = `<s:Envelope xml:lang="en-US" xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:a="http://schemas.xmlsoap.org/ws/2004/08/addressing" xmlns:x="http://schemas.xmlsoap.org/ws/2004/09/transfer" xmlns:e="http://schemas.xmlsoap.org/ws/2004/08/eventing" xmlns:n="http://schemas.xmlsoap.org/ws/2004/09/enumeration" xmlns:w="http://schemas.dmtf.org/wbem/wsman/1/wsman.xsd" xmlns:p="http://schemas.microsoft.com/wbem/wsman/1/wsman.xsd"><s:Header><a:Action>http://schemas.dmtf.org/wbem/wsman/1/wsman/fault</a:Action><a:MessageID>uuid:D6232298-AF04-4853-AFC5-FEEB5732B81D</a:MessageID><a:To>http://schemas.xmlsoap.org/ws/2004/08/addressing/role/anonymous</a:To><a:RelatesTo>uuid:e54190b3-e060-4b5c-4779-b63ab4963bac</a:RelatesTo></s:Header><s:Body><s:Fault><s:Code><s:Value>s:Receiver</s:Value><s:Subcode><s:Value>w:TimedOut</s:Value></s:Subcode></s:Code><s:Reason><s:Text xml:lang="en-US">The WS-Management service cannot complete the operation within the time specified in OperationTimeout.  </s:Text></s:Reason><s:Detail><f:WSManFault xmlns:f="http://schemas.microsoft.com/wbem/wsman/1/wsmanfault" Code="2150858793" Machine="127.0.0.1"><f:Message>The WS-Management service cannot complete the operation within the time specified in OperationTimeout.  </f:Message></f:WSManFault></s:Detail></s:Fault></s:Body></s:Envelope>`
 )
 
-type containsChecker struct {
-	*CheckerInfo
-}
-
-// The Contains checker verifies that the obtained value contains
-// the expected value, according to usual Go semantics for strings.Contains.
-//
-// For example:
-//
-//	c.Assert(haystack, Contains, "needle")
-var Contains Checker = &containsChecker{
-	&CheckerInfo{Name: "contains", Params: []string{"obtained", "expected"}},
-}
-
-func (checker *containsChecker) Check(params []interface{}, names []string) (result bool, error string) {
-	return matches(params[0], params[1])
-}
-
-func matches(haystack, needle interface{}) (result bool, error string) {
-	neStr, ok := needle.(string)
-	if !ok {
-		return false, "Expected value must be a string"
-	}
-	valueStr, valueIsStr := haystack.(string)
-	if !valueIsStr {
-		if valueWithStr, valueHasStr := haystack.(fmt.Stringer); valueHasStr {
-			valueStr, valueIsStr = valueWithStr.String(), true
-		}
-	}
-	if valueIsStr {
-		return strings.Contains(valueStr, neStr), ""
-	}
-	return false, "Obtained value is not a string and has no .String()"
-}
-
 // FindHostAndPortFromURL extracts the host and port part of a full url (like http://address:port/path#fragment)
 func FindHostAndPortFromURL(rawurl string) (string, int, error) {
 	parsed, err := url.Parse(rawurl)
@@ -157,42 +121,57 @@ func StartTestServer(handler http.Handler) (*httptest.Server, string, int, error
 	return ts, host, port, err
 }
 
-func runWinRMFakeServer(c *C, expectedStdin string) (*httptest.Server, string, int, error) {
+func runWinRMFakeServer(t *testing.T, expectedStdin string) (*httptest.Server, string, int, error) {
+	t.Helper()
 	count := 0
 	return StartTestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/soap+xml")
 		b, err := io.ReadAll(r.Body)
-		defer r.Body.Close()
+		_ = r.Body.Close()
 		if err != nil {
-			c.Fail()
+			t.Errorf("read request body: %v", err)
+			return
 		}
 		body := string(b)
-		if strings.Contains(body, "transfer/Create") {
-			fmt.Fprintln(w, createShellResponse)
-		} else if strings.Contains(body, "shell/Command") {
-			fmt.Fprintln(w, executeCommandResponse)
-		} else if strings.Contains(body, "shell/Send") {
-			var stdin bytes.Buffer
-			ends, err := queryTestXPath(body, "//rsp:Stream[@Name='stdin']/@End")
-			c.Assert(err, IsNil)
-			if len(ends) > 0 {
-				w.WriteHeader(http.StatusOK)
-				return
-			}
-			stdins, err := queryTestXPath(body, "//rsp:Stream[@Name='stdin']")
-			c.Assert(err, IsNil)
-			for _, encoded := range stdins {
-				content, _ := base64.StdEncoding.DecodeString(encoded)
-				stdin.Write(content)
-			}
-			c.Assert(stdin.String(), Equals, expectedStdin)
-
-			w.WriteHeader(http.StatusOK)
-		} else if strings.Contains(body, "shell/Receive") && count == 0 {
+		switch {
+		case strings.Contains(body, "transfer/Create"):
+			_, _ = fmt.Fprintln(w, createShellResponse)
+		case strings.Contains(body, "shell/Command"):
+			_, _ = fmt.Fprintln(w, executeCommandResponse)
+		case strings.Contains(body, "shell/Send"):
+			handleFakeSendRequest(t, w, body, expectedStdin)
+		case strings.Contains(body, "shell/Receive") && count == 0:
 			count = 1
-			fmt.Fprintln(w, outputResponse)
-		} else {
-			fmt.Fprintln(w, doneCommandResponse)
+			_, _ = fmt.Fprintln(w, outputResponse)
+		default:
+			_, _ = fmt.Fprintln(w, doneCommandResponse)
 		}
 	}))
+}
+
+func handleFakeSendRequest(t *testing.T, w http.ResponseWriter, body, expectedStdin string) {
+	t.Helper()
+	var stdin bytes.Buffer
+	ends, err := queryTestXPath(body, "//rsp:Stream[@Name='stdin']/@End")
+	if err != nil {
+		t.Errorf("query End attr: %v", err)
+		return
+	}
+	if len(ends) > 0 {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	stdins, err := queryTestXPath(body, "//rsp:Stream[@Name='stdin']")
+	if err != nil {
+		t.Errorf("query stdin stream: %v", err)
+		return
+	}
+	for _, encoded := range stdins {
+		content, _ := base64.StdEncoding.DecodeString(encoded)
+		stdin.Write(content)
+	}
+	if stdin.String() != expectedStdin {
+		t.Errorf("stdin = %q, want %q", stdin.String(), expectedStdin)
+	}
+	w.WriteHeader(http.StatusOK)
 }

@@ -232,8 +232,14 @@ func setSecurityHeaderLength(length uint32) func([]byte) []byte {
 
 func FuzzKerberosMessageFramerOpen(f *testing.F) {
 	context := &fixtureKerberosGSSContext{header: fixtureKerberosGSSHeader(), payload: fixtureKerberosGSSBody([]byte("12345")), message: []byte("hello")}
-	adapter, _ := newKerberosGSSAdapter(context)
-	framer, _ := newKerberosMessageFramer(64)
+	adapter, err := newKerberosGSSAdapter(context)
+	if err != nil {
+		f.Fatal(err)
+	}
+	framer, err := newKerberosMessageFramer(64)
+	if err != nil {
+		f.Fatal(err)
+	}
 	contentType, body, err := framer.seal(context.message, adapter)
 	if err != nil {
 		f.Fatal(err)

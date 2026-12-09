@@ -1,12 +1,10 @@
 package winrm
 
 import (
-	"net/http"
-
 	"net"
+	"net/http"
+	"testing"
 	"time"
-
-	. "gopkg.in/check.v1"
 )
 
 var response = `<s:Envelope xml:lang="en-US" xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:a="http://schemas.xmlsoap.org/ws/2004/08/addressing" xmlns:x="http://schemas.xmlsoap.org/ws/2004/09/transfer" xmlns:w="http://schemas.dmtf.org/wbem/wsman/1/wsman.xsd" xmlns:rsp="http://schemas.microsoft.com/wbem/wsman/1/windows/shell" xmlns:p="http://schemas.microsoft.com/wbem/wsman/1/wsman.xsd">
@@ -41,22 +39,30 @@ stderr</rsp:OutputStreams>
 </s:Body>
 </s:Envelope>`
 
-func (s *WinRMSuite) TestHttpRequest(c *C) {
+func TestHTTPRequest(t *testing.T) {
 	ts, host, port, err := StartTestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/soap+xml")
 		_, _ = w.Write([]byte(response))
 	}))
-	c.Assert(err, IsNil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer ts.Close()
 	endpoint := NewEndpoint(host, port, false, false, nil, nil, nil, 0)
 	client, err := NewClient(endpoint, "test", "test")
-	c.Assert(err, IsNil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	shell, err := client.CreateShell()
-	c.Assert(err, IsNil)
-	c.Assert(shell.id, Equals, "67A74734-DD32-4F10-89DE-49A060483810")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if shell.id != "67A74734-DD32-4F10-89DE-49A060483810" {
+		t.Fatalf("shell.id = %q, want %q", shell.id, "67A74734-DD32-4F10-89DE-49A060483810")
+	}
 }
 
-func (s *WinRMSuite) TestHttpViaCustomDialerRequest(c *C) {
+func TestHTTPViaCustomDialerRequest(t *testing.T) {
 	normalDialer := (&net.Dialer{
 		Timeout:   30 * time.Second,
 		KeepAlive: 30 * time.Second,
@@ -71,14 +77,21 @@ func (s *WinRMSuite) TestHttpViaCustomDialerRequest(c *C) {
 		w.Header().Set("Content-Type", "application/soap+xml")
 		_, _ = w.Write([]byte(response))
 	}))
-	c.Assert(err, IsNil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer ts.Close()
 	endpoint := NewEndpoint(host, port, false, false, nil, nil, nil, 0)
-	params := DefaultParameters
+	params := *DefaultParameters
 	params.TransportDecorator = func() Transporter { return NewClientWithDial(dial) }
-	client, err := NewClientWithParameters(endpoint, "test", "test", params)
-	c.Assert(err, IsNil)
-	_, err = client.CreateShell()
-	c.Assert(err, IsNil)
-	c.Assert(usedCustomDialer, Equals, true)
+	client, err := NewClientWithParameters(endpoint, "test", "test", &params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = client.CreateShell(); err != nil {
+		t.Fatal(err)
+	}
+	if !usedCustomDialer {
+		t.Fatal("expected custom dialer to be used")
+	}
 }

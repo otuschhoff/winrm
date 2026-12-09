@@ -336,8 +336,8 @@ func (c *Command) sendInput(data []byte, eof bool) error {
 	request := NewSendInputRequest(c.client.url, c.shell.id, c.id, data, eof, &c.client.Parameters)
 	defer request.Free()
 	requestSize := len(request.String())
-	if requestSize > c.client.Parameters.EnvelopeSize {
-		return fmt.Errorf("command input request size %d exceeds envelope size %d", requestSize, c.client.Parameters.EnvelopeSize)
+	if requestSize > c.client.EnvelopeSize {
+		return fmt.Errorf("command input request size %d exceeds envelope size %d", requestSize, c.client.EnvelopeSize)
 	}
 
 	_, err := c.client.sendRequestContext(c.ctx, request)
@@ -400,8 +400,8 @@ func (w *commandWriter) validateFinalInputEnvelope(sample []byte) error {
 	request := NewSendInputRequest(w.client.url, w.shell.id, w.id, sample, true, &w.client.Parameters)
 	minimumFinalSize := len(request.String())
 	request.Free()
-	if minimumFinalSize > w.client.Parameters.EnvelopeSize {
-		return fmt.Errorf("envelope size %d is too small for command input metadata", w.client.Parameters.EnvelopeSize)
+	if minimumFinalSize > w.client.EnvelopeSize {
+		return fmt.Errorf("envelope size %d is too small for command input metadata", w.client.EnvelopeSize)
 	}
 	return nil
 }
@@ -424,7 +424,7 @@ func (w *commandWriter) writeInputChunks(data []byte, eof bool) (int, error) {
 }
 
 func (w *commandWriter) maxInputChunkSize(data []byte, eof bool) (int, error) {
-	limit := w.client.Parameters.EnvelopeSize
+	limit := w.client.EnvelopeSize
 	if limit <= 0 {
 		return 0, errors.New("envelope size is too small for command input")
 	}

@@ -11,6 +11,8 @@ on:
       - '**.go'
       - go.mod
       - go.sum
+      - Makefile
+      - scripts/test.sh
       - '.github/workflows/go.yml'
 
 jobs:

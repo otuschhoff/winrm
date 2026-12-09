@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/otuschhoff/gokrb5/v8/config"
+
 	"github.com/otuschhoff/winrm"
 )
 
@@ -69,7 +70,7 @@ func newOptionFlagSet(o *options, requestTTY, disableTTY *bool, parseOutput *byt
 		return func(value string) error {
 			enabled, err := strconv.ParseBool(value)
 			if err != nil {
-				return err
+				return fmt.Errorf("parse shell flag value: %w", err)
 			}
 			o.shell = disabledMode
 			if enabled {
@@ -97,8 +98,9 @@ func parseOptions(args []string, stderr io.Writer) (options, error) {
 			if _, writeErr := io.Copy(stderr, &parseOutput); writeErr != nil {
 				return o, withOperation("write help", "Could not display help. Check the stderr output destination.", writeErr)
 			}
+			return o, flag.ErrHelp
 		}
-		return o, err
+		return o, fmt.Errorf("parse flags: %w", err)
 	}
 	if requestTTY {
 		return o, errors.New("-t is unsupported: WinRM does not provide a pseudo-terminal; use -T or omit -t")
@@ -241,7 +243,7 @@ func normalizeKnownFlag(args []string, index int, flags *flag.FlagSet) ([]string
 		return nil, 0, false
 	}
 	boolean, ok := f.Value.(interface{ IsBoolFlag() bool })
-	if !hasValue && !(ok && boolean.IsBoolFlag()) && index+1 < len(args) {
+	if !hasValue && (!ok || !boolean.IsBoolFlag()) && index+1 < len(args) {
 		return []string{arg, args[index+1]}, 1, true
 	}
 	return []string{arg}, 0, true

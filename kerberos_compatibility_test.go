@@ -1,6 +1,7 @@
 package winrm
 
 import (
+	"context"
 	"encoding/pem"
 	"errors"
 	"io"
@@ -25,7 +26,7 @@ func TestKerberosTransportCustomDialer(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = transport.Close() })
 	httpTransport := transport.session.httpClient.Transport.(*http.Transport)
-	if _, err := httpTransport.Dial("tcp", "host.example.test:5985"); !errors.Is(err, wantErr) {
+	if _, err := httpTransport.DialContext(context.Background(), "tcp", "host.example.test:5985"); !errors.Is(err, wantErr) {
 		t.Fatalf("dial error = %v, want custom dialer error", err)
 	}
 }
@@ -84,9 +85,18 @@ func TestKerberosTransportHTTPSCertificateVerification(t *testing.T) {
 		_, _ = io.WriteString(writer, "ok")
 	}))
 	defer server.Close()
-	serverURL, _ := url.Parse(server.URL)
-	host, portText, _ := net.SplitHostPort(serverURL.Host)
-	port, _ := strconv.Atoi(portText)
+	serverURL, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, portText, err := net.SplitHostPort(serverURL.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil {
+		t.Fatal(err)
+	}
 	certificate := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
 
 	tests := []struct {

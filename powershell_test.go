@@ -7,13 +7,14 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf16"
-
-	. "gopkg.in/check.v1"
 )
 
-func (s *WinRMSuite) TestPowershell(c *C) {
+func TestPowershell(t *testing.T) {
 	psCmd := Powershell("dir")
-	c.Assert(psCmd, Equals, "powershell.exe -EncodedCommand JABQAHIAbwBnAHIAZQBzAHMAUAByAGUAZgBlAHIAZQBuAGMAZQAgAD0AIAAnAFMAaQBsAGUAbgB0AGwAeQBDAG8AbgB0AGkAbgB1AGUAJwA7AGQAaQByAA==")
+	want := "powershell.exe -EncodedCommand JABQAHIAbwBnAHIAZQBzAHMAUAByAGUAZgBlAHIAZQBuAGMAZQAgAD0AIAAnAFMAaQBsAGUAbgB0AGwAeQBDAG8AbgB0AGkAbgB1AGUAJwA7AGQAaQByAA=="
+	if psCmd != want {
+		t.Fatalf("Powershell(%q) = %q, want %q", "dir", psCmd, want)
+	}
 }
 
 func TestPowershellUTF16LEEncoding(t *testing.T) {

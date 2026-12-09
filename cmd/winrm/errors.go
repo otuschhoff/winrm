@@ -17,6 +17,7 @@ import (
 
 	"github.com/otuschhoff/gokrb5/v8/iana/errorcode"
 	"github.com/otuschhoff/gokrb5/v8/messages"
+
 	"github.com/otuschhoff/winrm"
 )
 
