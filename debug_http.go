@@ -10,6 +10,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 )
 
@@ -17,7 +18,27 @@ var (
 	httpDebugEnabled atomic.Bool
 	httpDebugUnsafe  atomic.Bool
 	httpDebugCounter atomic.Uint64
+	httpDebugOutMu   sync.RWMutex
+	httpDebugOut     io.Writer
 )
+
+// SetHTTPDebugOutput sets the destination writer for HTTP debug output.
+// Passing nil restores the default os.Stderr destination.
+func SetHTTPDebugOutput(w io.Writer) {
+	httpDebugOutMu.Lock()
+	httpDebugOut = w
+	httpDebugOutMu.Unlock()
+}
+
+func httpDebugWriter() io.Writer {
+	httpDebugOutMu.RLock()
+	w := httpDebugOut
+	httpDebugOutMu.RUnlock()
+	if w != nil {
+		return w
+	}
+	return os.Stderr
+}
 
 // SetHTTPDebug enables or disables verbose HTTP request/response logging.
 func SetHTTPDebug(enabled bool) {
@@ -40,62 +61,68 @@ func HTTPDebugUnsafeEnabled() bool {
 	return httpDebugUnsafe.Load() || winrmUnsafeDebugEnabled()
 }
 
+func debugPrintf(w io.Writer, format string, args ...any) {
+	_, _ = fmt.Fprintf(w, format, args...)
+}
+
 func debugHTTPRoundTrip(req *http.Request, resp *http.Response, err error) {
 	if !HTTPDebugEnabled() {
 		return
 	}
+	w := httpDebugWriter()
 	id := httpDebugCounter.Add(1)
 	unsafe := HTTPDebugUnsafeEnabled()
 
-	fmt.Fprintf(os.Stderr, "[DEBUG][HTTP][%d] ---- request ----\n", id)
+	debugPrintf(w, "[DEBUG][HTTP][%d] ---- request ----\n", id)
 	if req == nil {
-		fmt.Fprintf(os.Stderr, "[DEBUG][HTTP][%d] <nil request>\n", id)
+		debugPrintf(w, "[DEBUG][HTTP][%d] <nil request>\n", id)
 	} else {
-		fmt.Fprintf(os.Stderr, "[DEBUG][HTTP][%d] %s %s\n", id, req.Method, debugURL(req.URL, unsafe))
-		dumpHeaders(id, req.Header, unsafe)
+		debugPrintf(w, "[DEBUG][HTTP][%d] %s %s\n", id, req.Method, debugURL(req.URL, unsafe))
+		dumpHeaders(w, id, req.Header, unsafe)
 		if body, bodyErr := readRequestBodyForDebug(req); bodyErr != nil {
-			fmt.Fprintf(os.Stderr, "[DEBUG][HTTP][%d] request-body-error: %s\n", id, formatDebugError(bodyErr, unsafe))
+			debugPrintf(w, "[DEBUG][HTTP][%d] request-body-error: %s\n", id, formatDebugError(bodyErr, unsafe))
 		} else {
-			fmt.Fprintf(os.Stderr, "[DEBUG][HTTP][%d] request-body-bytes=%d\n", id, len(body))
-			dumpDebugBody(id, body, unsafe)
+			debugPrintf(w, "[DEBUG][HTTP][%d] request-body-bytes=%d\n", id, len(body))
+			dumpDebugBody(w, id, body, unsafe)
 		}
 	}
 
-	fmt.Fprintf(os.Stderr, "[DEBUG][HTTP][%d] ---- response ----\n", id)
+	debugPrintf(w, "[DEBUG][HTTP][%d] ---- response ----\n", id)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "[DEBUG][HTTP][%d] roundtrip-error: %s\n", id, formatDebugError(err, unsafe))
+		debugPrintf(w, "[DEBUG][HTTP][%d] roundtrip-error: %s\n", id, formatDebugError(err, unsafe))
 	}
 	if resp == nil {
-		fmt.Fprintf(os.Stderr, "[DEBUG][HTTP][%d] <nil response>\n", id)
-		fmt.Fprintf(os.Stderr, "[DEBUG][HTTP][%d] -----------------\n", id)
+		debugPrintf(w, "[DEBUG][HTTP][%d] <nil response>\n", id)
+		debugPrintf(w, "[DEBUG][HTTP][%d] -----------------\n", id)
 		return
 	}
 
-	fmt.Fprintf(os.Stderr, "[DEBUG][HTTP][%d] status=%s\n", id, resp.Status)
-	dumpHeaders(id, resp.Header, unsafe)
-	fmt.Fprintf(os.Stderr, "[DEBUG][HTTP][%d] -----------------\n", id)
+	debugPrintf(w, "[DEBUG][HTTP][%d] status=%s\n", id, resp.Status)
+	dumpHeaders(w, id, resp.Header, unsafe)
+	debugPrintf(w, "[DEBUG][HTTP][%d] -----------------\n", id)
 }
 
 func debugHTTPResponseBody(body []byte, err error) {
 	if !HTTPDebugEnabled() {
 		return
 	}
+	w := httpDebugWriter()
 	id := httpDebugCounter.Add(1)
 	unsafe := HTTPDebugUnsafeEnabled()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "[DEBUG][HTTP][%d] response-body-error: %s\n", id, formatDebugError(err, unsafe))
+		debugPrintf(w, "[DEBUG][HTTP][%d] response-body-error: %s\n", id, formatDebugError(err, unsafe))
 	}
-	fmt.Fprintf(os.Stderr, "[DEBUG][HTTP][%d] response-body-bytes=%d\n", id, len(body))
-	dumpDebugBody(id, body, unsafe)
+	debugPrintf(w, "[DEBUG][HTTP][%d] response-body-bytes=%d\n", id, len(body))
+	dumpDebugBody(w, id, body, unsafe)
 }
 
-func dumpDebugBody(id uint64, body []byte, unsafe bool) {
+func dumpDebugBody(w io.Writer, id uint64, body []byte, unsafe bool) {
 	formatter := formatDebugBody
 	if unsafe {
 		formatter = formatDebugBodyUnsafe
 	}
 	for line := range strings.SplitSeq(formatter(body), "\n") {
-		fmt.Fprintf(os.Stderr, "[DEBUG][HTTP][%d] body: %s\n", id, line)
+		debugPrintf(w, "[DEBUG][HTTP][%d] body: %s\n", id, line)
 	}
 }
 
@@ -183,9 +210,9 @@ func readRequestBodyForDebug(req *http.Request) ([]byte, error) {
 	return data, nil
 }
 
-func dumpHeaders(id uint64, headers http.Header, unsafe bool) {
+func dumpHeaders(w io.Writer, id uint64, headers http.Header, unsafe bool) {
 	if len(headers) == 0 {
-		fmt.Fprintf(os.Stderr, "[DEBUG][HTTP][%d] headers: <empty>\n", id)
+		debugPrintf(w, "[DEBUG][HTTP][%d] headers: <empty>\n", id)
 		return
 	}
 	keys := make([]string, 0, len(headers))
@@ -195,6 +222,6 @@ func dumpHeaders(id uint64, headers http.Header, unsafe bool) {
 	sort.Strings(keys)
 	redacted := cloneHTTPHeaders(headers, unsafe)
 	for _, key := range keys {
-		fmt.Fprintf(os.Stderr, "[DEBUG][HTTP][%d] %s: %s\n", id, key, strings.Join(redacted[key], ", "))
+		debugPrintf(w, "[DEBUG][HTTP][%d] %s: %s\n", id, key, strings.Join(redacted[key], ", "))
 	}
 }

@@ -102,12 +102,17 @@ func (c *Client) CreateShell() (*Shell, error) {
 
 // CreateShellWithContext creates a WinRM shell using the supplied request context.
 func (c *Client) CreateShellWithContext(ctx context.Context) (*Shell, error) {
+	return c.CreateShellWithOptions(ctx, ShellOptions{})
+}
+
+// CreateShellWithOptions creates a WinRM shell with the supplied ShellOptions and context.
+func (c *Client) CreateShellWithOptions(ctx context.Context, opts ShellOptions) (*Shell, error) {
 	operationContext, finishOperation, err := c.beginOperation(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer finishOperation()
-	request := NewOpenShellRequest(c.url, &c.Parameters)
+	request := NewOpenShellRequestWithOptions(c.url, &c.Parameters, opts)
 	defer request.Free()
 
 	response, err := c.sendRequestContext(operationContext, request)

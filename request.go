@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
+	"slices"
 
 	"github.com/otuschhoff/winrm/soap"
 )
@@ -37,8 +38,24 @@ func defaultHeaders(message *soap.SoapMessage, url string, params *Parameters) *
 		Timeout(params.Timeout)
 }
 
+// ShellOptions configures optional WS-Management Shell creation properties.
+type ShellOptions struct {
+	// Env sets environment variables on the remote shell via rsp:Environment.
+	Env map[string]string
+	// WorkingDirectory sets the initial working directory via rsp:WorkingDirectory.
+	WorkingDirectory string
+	// IdleTimeout sets the shell idle timeout (ISO 8601 duration, e.g. "PT600S") via rsp:IdleTimeOut.
+	IdleTimeout string
+}
+
 // NewOpenShellRequest makes a new soap request
 func NewOpenShellRequest(uri string, params *Parameters) *soap.SoapMessage {
+	return NewOpenShellRequestWithOptions(uri, params, ShellOptions{})
+}
+
+// NewOpenShellRequestWithOptions constructs a WS-Transfer Create request for a WinRM Shell
+// with optional environment variables, working directory, and idle timeout.
+func NewOpenShellRequestWithOptions(uri string, params *Parameters, opts ShellOptions) *soap.SoapMessage {
 	if params == nil {
 		params = DefaultParameters
 	}
@@ -56,6 +73,27 @@ func NewOpenShellRequest(uri string, params *Parameters) *soap.SoapMessage {
 	input.SetContent("stdin")
 	output := message.CreateElement(body, "OutputStreams", soap.DOM_NS_WIN_SHELL)
 	output.SetContent("stdout stderr")
+	if opts.IdleTimeout != "" {
+		idle := message.CreateElement(body, "IdleTimeOut", soap.DOM_NS_WIN_SHELL)
+		idle.SetContent(opts.IdleTimeout)
+	}
+	if opts.WorkingDirectory != "" {
+		wd := message.CreateElement(body, "WorkingDirectory", soap.DOM_NS_WIN_SHELL)
+		wd.SetContent(opts.WorkingDirectory)
+	}
+	if len(opts.Env) > 0 {
+		envEl := message.CreateElement(body, "Environment", soap.DOM_NS_WIN_SHELL)
+		keys := make([]string, 0, len(opts.Env))
+		for k := range opts.Env {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			v := message.CreateElement(envEl, "Variable", soap.DOM_NS_WIN_SHELL)
+			v.SetAttr("Name", k)
+			v.SetContent(opts.Env[k])
+		}
+	}
 
 	return message
 }

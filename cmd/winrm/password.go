@@ -13,11 +13,12 @@ import (
 
 var (
 	errPasswordPromptUnavailable = errors.New("password prompt requires terminal stdin; provide -password-file or WINRM_PASSWORD, or use -ccache")
+	errBatchModeNoPassword       = errors.New("BatchMode is enabled and no non-interactive credential was provided")
 	errEmptyPassword             = errors.New("password must not be empty")
 )
 
 func resolvePassword(o options, prompt func() (string, error)) (string, error) {
-	if o.ccache != "" {
+	if o.ccache != "" || o.keytab != "" || o.useSSPI || o.auth == authCert {
 		return "", nil
 	}
 	password := os.Getenv("WINRM_PASSWORD")
@@ -29,6 +30,9 @@ func resolvePassword(o options, prompt func() (string, error)) (string, error) {
 		password = strings.TrimSuffix(strings.TrimSuffix(string(data), "\n"), "\r")
 	}
 	if password == "" {
+		if o.batchMode {
+			return "", errBatchModeNoPassword
+		}
 		var err error
 		password, err = prompt()
 		if err != nil {

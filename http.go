@@ -242,3 +242,13 @@ func NewClientWithProxyFunc(proxyfunc func(req *http.Request) (*url.URL, error))
 		proxyfunc: proxyfunc,
 	}
 }
+
+// SetDial sets a custom dial function on the transport before Transport is initialized.
+func (c *clientRequest) SetDial(dial func(network, addr string) (net.Conn, error)) {
+	c.dial = dial
+}
+
+// SetProxyFunc sets a custom proxy selector on the transport before Transport is initialized.
+func (c *clientRequest) SetProxyFunc(proxyfunc func(req *http.Request) (*url.URL, error)) {
+	c.proxyfunc = proxyfunc
+}

@@ -1,0 +1,466 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/otuschhoff/winrm"
+)
+
+const (
+	controlSocketFileMode = 0o600
+	controlSocketDirMode  = 0o700
+	controlDialTimeout    = 5 * time.Second
+	controlChunkSize      = 32 << 10
+)
+
+type controlMsg struct {
+	Type        string            `json:"type"`
+	Command     string            `json:"command,omitempty"`
+	Env         map[string]string `json:"env,omitempty"`
+	WorkDir     string            `json:"workdir,omitempty"`
+	IdleTimeout string            `json:"idle_timeout,omitempty"`
+	Data        []byte            `json:"data,omitempty"`
+}
+
+type controlReply struct {
+	Type    string `json:"type"`
+	PID     int    `json:"pid,omitempty"`
+	Host    string `json:"host,omitempty"`
+	User    string `json:"user,omitempty"`
+	Active  int    `json:"active,omitempty"`
+	Data    []byte `json:"data,omitempty"`
+	Code    int    `json:"code,omitempty"`
+	Message string `json:"message,omitempty"`
+}
+
+type controlMasterServer struct {
+	client     *winrm.Client
+	host       string
+	user       string
+	socketPath string
+	persist    time.Duration
+	listener   net.Listener
+	ctx        context.Context
+	cancel     context.CancelFunc
+	stopOnce   sync.Once
+	wg         sync.WaitGroup
+	mu         sync.Mutex
+	active     int
+	idleTimer  *time.Timer
+}
+
+func startControlMaster(ctx context.Context, client *winrm.Client, o options, socketPath string) (*controlMasterServer, error) {
+	if socketPath == "" {
+		return nil, errors.New("ControlPath (-S) is required for ControlMaster mode")
+	}
+	if err := prepareControlSocketPath(socketPath); err != nil {
+		return nil, err
+	}
+	var lc net.ListenConfig
+	listener, err := lc.Listen(ctx, "unix", socketPath)
+	if err != nil {
+		return nil, fmt.Errorf("listen control socket %q: %w", socketPath, err)
+	}
+	if chmodErr := os.Chmod(socketPath, controlSocketFileMode); chmodErr != nil {
+		_ = listener.Close()
+		_ = os.Remove(socketPath)
+		return nil, fmt.Errorf("chmod control socket %q: %w", socketPath, chmodErr)
+	}
+
+	persist, err := parseControlPersist(o.controlPersist)
+	if err != nil {
+		_ = listener.Close()
+		_ = os.Remove(socketPath)
+		return nil, err
+	}
+
+	masterCtx, cancel := context.WithCancel(ctx)
+	srv := &controlMasterServer{
+		client:     client,
+		host:       o.host,
+		user:       o.user,
+		socketPath: socketPath,
+		persist:    persist,
+		listener:   listener,
+		ctx:        masterCtx,
+		cancel:     cancel,
+	}
+	go func() {
+		<-masterCtx.Done()
+		_ = listener.Close()
+	}()
+	srv.wg.Add(1)
+	go srv.acceptLoop()
+	return srv, nil
+}
+
+func prepareControlSocketPath(socketPath string) error {
+	if dir := filepath.Dir(socketPath); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, controlSocketDirMode); err != nil {
+			return fmt.Errorf("create control socket directory: %w", err)
+		}
+	}
+	if _, err := os.Stat(socketPath); err == nil {
+		if controlSocketAvailable(socketPath) {
+			return fmt.Errorf("control socket %q is already active", socketPath)
+		}
+		if rmErr := os.Remove(socketPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			return fmt.Errorf("remove stale control socket %q: %w", socketPath, rmErr)
+		}
+	}
+	return nil
+}
+
+func parseControlPersist(spec string) (time.Duration, error) {
+	trimmed := strings.TrimSpace(strings.ToLower(spec))
+	switch trimmed {
+	case "", "no", "false", "0":
+		return 0, nil
+	case "yes", "true":
+		return -1, nil
+	default:
+		d, err := parseSSHDuration(trimmed)
+		if err != nil || d < 0 {
+			return 0, fmt.Errorf("invalid ControlPersist %q", spec)
+		}
+		return d, nil
+	}
+}
+
+func (s *controlMasterServer) acceptLoop() {
+	defer s.wg.Done()
+	for {
+		conn, err := s.listener.Accept()
+		if err != nil {
+			return
+		}
+		s.wg.Add(1)
+		go s.handleConn(conn)
+	}
+}
+
+func (s *controlMasterServer) stop() {
+	s.stopOnce.Do(func() {
+		s.mu.Lock()
+		if s.idleTimer != nil {
+			s.idleTimer.Stop()
+		}
+		s.mu.Unlock()
+		s.cancel()
+		_ = s.listener.Close()
+		_ = os.Remove(s.socketPath)
+	})
+}
+
+func (s *controlMasterServer) wait() {
+	s.wg.Wait()
+	_ = os.Remove(s.socketPath)
+}
+
+func (s *controlMasterServer) armIdleTimer() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.persist <= 0 || s.active > 0 {
+		return
+	}
+	if s.idleTimer != nil {
+		s.idleTimer.Stop()
+	}
+	s.idleTimer = time.AfterFunc(s.persist, s.stop)
+}
+
+func (s *controlMasterServer) trackActive(delta int) {
+	s.mu.Lock()
+	s.active += delta
+	if s.active > 0 && s.idleTimer != nil {
+		s.idleTimer.Stop()
+	}
+	shouldArm := s.active == 0 && s.persist > 0
+	s.mu.Unlock()
+	if shouldArm {
+		s.armIdleTimer()
+	}
+}
+
+func (s *controlMasterServer) handleConn(conn net.Conn) {
+	defer s.wg.Done()
+	defer func() { _ = conn.Close() }()
+
+	dec := json.NewDecoder(conn)
+	var encMu sync.Mutex
+	enc := json.NewEncoder(conn)
+	send := func(reply controlReply) error {
+		encMu.Lock()
+		defer encMu.Unlock()
+		if err := enc.Encode(reply); err != nil {
+			return fmt.Errorf("encode control reply: %w", err)
+		}
+		return nil
+	}
+
+	var msg controlMsg
+	if err := dec.Decode(&msg); err != nil {
+		return
+	}
+	switch msg.Type {
+	case "check":
+		s.mu.Lock()
+		active := s.active
+		s.mu.Unlock()
+		_ = send(controlReply{Type: "ok", PID: os.Getpid(), Host: s.host, User: s.user, Active: active})
+	case "exit", "stop":
+		_ = send(controlReply{Type: "ok", PID: os.Getpid()})
+		go s.stop()
+	case "exec":
+		s.handleExec(msg, dec, send)
+	default:
+		_ = send(controlReply{Type: "error", Message: fmt.Sprintf("unsupported control message %q", msg.Type)})
+	}
+}
+
+func (s *controlMasterServer) handleExec(msg controlMsg, dec *json.Decoder, send func(controlReply) error) {
+	s.trackActive(1)
+	defer s.trackActive(-1)
+
+	execCtx, cancel := context.WithCancel(s.ctx)
+	defer cancel()
+
+	shell, err := s.client.CreateShellWithOptions(execCtx, winrm.ShellOptions{
+		Env:              msg.Env,
+		WorkingDirectory: msg.WorkDir,
+		IdleTimeout:      msg.IdleTimeout,
+	})
+	if err != nil {
+		_ = send(controlReply{Type: "exit", Code: exitCodeGeneral, Message: err.Error()})
+		return
+	}
+	defer func() { _ = shell.Close() }()
+
+	cmd, err := shell.ExecuteWithContext(execCtx, msg.Command)
+	if err != nil {
+		_ = send(controlReply{Type: "exit", Code: exitCodeGeneral, Message: err.Error()})
+		return
+	}
+
+	stdinR, stdinW := io.Pipe()
+	go pumpControlClientInput(execCtx, dec, stdinW, cmd.InterruptWithContext, cancel)
+
+	stdoutW := &controlStreamWriter{streamType: "stdout", send: send}
+	stderrW := &controlStreamWriter{streamType: "stderr", send: send}
+	code, runErr := streamCommand(execCtx, cmd, stdinR, stdoutW, stderrW)
+	errMsg := ""
+	if runErr != nil {
+		errMsg = runErr.Error()
+	}
+	_ = send(controlReply{Type: "exit", Code: code, Message: errMsg})
+}
+
+func pumpControlClientInput(
+	ctx context.Context,
+	dec *json.Decoder,
+	stdinW *io.PipeWriter,
+	interrupt func(context.Context) error,
+	cancel context.CancelFunc,
+) {
+	defer func() { _ = stdinW.Close() }()
+	for {
+		var msg controlMsg
+		if err := dec.Decode(&msg); err != nil {
+			cancel()
+			return
+		}
+		switch msg.Type {
+		case "stdin":
+			if len(msg.Data) > 0 {
+				if _, err := stdinW.Write(msg.Data); err != nil {
+					return
+				}
+			}
+		case "stdin_eof":
+			_ = stdinW.Close()
+			return
+		case "interrupt":
+			go func() {
+				intCtx, intCancel := context.WithTimeout(ctx, interruptForwardTimeout)
+				defer intCancel()
+				_ = interrupt(intCtx)
+			}()
+		}
+	}
+}
+
+type controlStreamWriter struct {
+	streamType string
+	send       func(controlReply) error
+}
+
+func (w *controlStreamWriter) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	chunk := make([]byte, len(p))
+	copy(chunk, p)
+	if err := w.send(controlReply{Type: w.streamType, Data: chunk}); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+func controlSocketAvailable(socketPath string) bool {
+	if socketPath == "" {
+		return false
+	}
+	dialer := net.Dialer{Timeout: controlDialTimeout}
+	conn, err := dialer.DialContext(context.Background(), "unix", socketPath)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
+}
+
+func sendControlCommand(ctx context.Context, socketPath, command string, stdout io.Writer) (int, error) {
+	if socketPath == "" {
+		return exitCodeUsage, errors.New("-O requires ControlPath (-S or -o ControlPath=...)")
+	}
+	cmd := strings.ToLower(strings.TrimSpace(command))
+	if cmd != "check" && cmd != "exit" && cmd != "stop" {
+		return exitCodeUsage, fmt.Errorf("unsupported -O control command %q (use check, exit, or stop)", command)
+	}
+	dialer := net.Dialer{Timeout: controlDialTimeout}
+	conn, err := dialer.DialContext(ctx, "unix", socketPath)
+	if err != nil {
+		return exitCodeGeneral, fmt.Errorf("connect control socket %q: %w", socketPath, err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	if encErr := json.NewEncoder(conn).Encode(controlMsg{Type: cmd}); encErr != nil {
+		return exitCodeGeneral, fmt.Errorf("send control command %q: %w", cmd, encErr)
+	}
+	var reply controlReply
+	if decErr := json.NewDecoder(conn).Decode(&reply); decErr != nil {
+		return exitCodeGeneral, fmt.Errorf("read control reply: %w", decErr)
+	}
+	if reply.Type != "ok" {
+		return exitCodeGeneral, fmt.Errorf("control command %q failed: %s", cmd, reply.Message)
+	}
+	switch cmd {
+	case "check":
+		_, _ = fmt.Fprintf(stdout, "Master running (pid=%d, host=%s, user=%s, active=%d)\n", reply.PID, reply.Host, reply.User, reply.Active)
+	case "exit", "stop":
+		_, _ = fmt.Fprintf(stdout, "Exit request sent (pid=%d)\n", reply.PID)
+	}
+	return 0, nil
+}
+
+func runViaControlSocket(
+	ctx context.Context,
+	socketPath string,
+	o options,
+	stdin io.ReadCloser,
+	stdout, stderr io.Writer,
+	interrupts *interruptHandler,
+) (int, error) {
+	dialer := net.Dialer{Timeout: controlDialTimeout}
+	conn, err := dialer.DialContext(ctx, "unix", socketPath)
+	if err != nil {
+		return exitCodeGeneral, fmt.Errorf("connect control socket %q: %w", socketPath, err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	var encMu sync.Mutex
+	enc := json.NewEncoder(conn)
+	send := func(msg controlMsg) error {
+		encMu.Lock()
+		defer encMu.Unlock()
+		if encErr := enc.Encode(msg); encErr != nil {
+			return fmt.Errorf("send control message: %w", encErr)
+		}
+		return nil
+	}
+
+	if err := send(controlMsg{
+		Type:        "exec",
+		Command:     shellCommand(o),
+		Env:         o.env,
+		WorkDir:     o.workDir,
+		IdleTimeout: shellIdleTimeout(o),
+	}); err != nil {
+		return exitCodeGeneral, err
+	}
+
+	if interrupts != nil && interactiveInput(o, stdin) {
+		interrupts.mu.Lock()
+		previous := interrupts.handle
+		interrupts.handle = func() {
+			_ = send(controlMsg{Type: "interrupt"})
+		}
+		interrupts.mu.Unlock()
+		defer interrupts.set(previous)
+		stdin = terminalStreamInput(stdin)
+	}
+
+	execCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		<-execCtx.Done()
+		_ = conn.Close()
+	}()
+	go pumpLocalStdinToControl(stdin, send)
+
+	return readControlReplies(json.NewDecoder(conn), stdout, stderr)
+}
+
+func pumpLocalStdinToControl(stdin io.Reader, send func(controlMsg) error) {
+	buf := make([]byte, controlChunkSize)
+	for {
+		n, err := stdin.Read(buf)
+		if n > 0 {
+			chunk := make([]byte, n)
+			copy(chunk, buf[:n])
+			if sendErr := send(controlMsg{Type: "stdin", Data: chunk}); sendErr != nil {
+				return
+			}
+		}
+		if err != nil {
+			_ = send(controlMsg{Type: "stdin_eof"})
+			return
+		}
+	}
+}
+
+func readControlReplies(dec *json.Decoder, stdout, stderr io.Writer) (int, error) {
+	for {
+		var reply controlReply
+		if err := dec.Decode(&reply); err != nil {
+			return exitCodeGeneral, fmt.Errorf("read control stream: %w", err)
+		}
+		switch reply.Type {
+		case "stdout":
+			if _, err := stdout.Write(reply.Data); err != nil {
+				return exitCodeGeneral, fmt.Errorf("write stdout: %w", err)
+			}
+		case "stderr":
+			if _, err := stderr.Write(reply.Data); err != nil {
+				return exitCodeGeneral, fmt.Errorf("write stderr: %w", err)
+			}
+		case "exit":
+			if reply.Message != "" {
+				return reply.Code, errors.New(reply.Message)
+			}
+			return reply.Code, nil
+		case "error":
+			return exitCodeGeneral, errors.New(reply.Message)
+		}
+	}
+}

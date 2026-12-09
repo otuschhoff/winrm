@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/otuschhoff/winrm/soap"
@@ -16,6 +17,7 @@ import (
 type ClientAuthRequest struct {
 	transport http.RoundTripper
 	dial      func(network, addr string) (net.Conn, error)
+	proxyfunc func(req *http.Request) (*url.URL, error)
 	timeout   time.Duration
 }
 
@@ -26,7 +28,7 @@ func (c *ClientAuthRequest) Transport(endpoint *Endpoint) error {
 		return fmt.Errorf("load client key pair: %w", err)
 	}
 
-	transport, err := buildHTTPTransport(endpoint, c.dial, nil, func(tlsConfig *tls.Config) {
+	transport, err := buildHTTPTransport(endpoint, c.dial, c.proxyfunc, func(tlsConfig *tls.Config) {
 		tlsConfig.Renegotiation = tls.RenegotiateOnceAsClient
 		tlsConfig.Certificates = []tls.Certificate{cert}
 	})
@@ -63,4 +65,14 @@ func NewClientAuthRequestWithDial(dial func(network, addr string) (net.Conn, err
 	return &ClientAuthRequest{
 		dial: dial,
 	}
+}
+
+// SetDial sets a custom dial function on the certificate transport.
+func (c *ClientAuthRequest) SetDial(dial func(network, addr string) (net.Conn, error)) {
+	c.dial = dial
+}
+
+// SetProxyFunc sets a custom proxy selector on the certificate transport.
+func (c *ClientAuthRequest) SetProxyFunc(proxyfunc func(req *http.Request) (*url.URL, error)) {
+	c.proxyfunc = proxyfunc
 }

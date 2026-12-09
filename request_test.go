@@ -21,6 +21,23 @@ func TestOpenShellRequest(t *testing.T) {
 	assertXPath(t, openShell.Doc(), "//env:Body/rsp:Shell/rsp:OutputStreams", "stdout stderr")
 }
 
+func TestOpenShellRequestWithOptions(t *testing.T) {
+	openShell := NewOpenShellRequestWithOptions("http://localhost", nil, ShellOptions{
+		IdleTimeout:      "PT180S",
+		WorkingDirectory: `C:\Windows\Temp`,
+		Env: map[string]string{
+			"FOO": "bar",
+			"BAZ": "qux",
+		},
+	})
+	defer openShell.Free()
+
+	assertXPath(t, openShell.Doc(), "//env:Body/rsp:Shell/rsp:IdleTimeOut", "PT180S")
+	assertXPath(t, openShell.Doc(), "//env:Body/rsp:Shell/rsp:WorkingDirectory", `C:\Windows\Temp`)
+	assertXPath(t, openShell.Doc(), "//env:Body/rsp:Shell/rsp:Environment/rsp:Variable[@Name=\"FOO\"]", "bar")
+	assertXPath(t, openShell.Doc(), "//env:Body/rsp:Shell/rsp:Environment/rsp:Variable[@Name=\"BAZ\"]", "qux")
+}
+
 func TestDeleteShellRequest(t *testing.T) {
 	request := NewDeleteShellRequest("http://localhost", "SHELLID", nil)
 	defer request.Free()
