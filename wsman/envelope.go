@@ -108,6 +108,9 @@ func ParseEnvelope(raw string) (*Response, error) {
 		if handleErr := p.handleToken(tok, before, after); handleErr != nil {
 			return nil, handleErr
 		}
+		if p.tryFastFinishBody() {
+			break
+		}
 	}
 	if !p.hasEnvelope {
 		return nil, errors.New("WS-Man response is missing SOAP Envelope")
@@ -122,6 +125,52 @@ func ParseEnvelope(raw string) (*Response, error) {
 		p.resp.Body = []byte(strings.TrimSpace(raw[p.bodyStart:p.bodyEnd]))
 	}
 	return &p.resp, nil
+}
+
+// tryFastFinishBody avoids re-tokenizing large non-Fault SOAP Body payloads
+// once the first child element of <Body> has been verified not to be <Fault>.
+func (p *envelopeParser) tryFastFinishBody() bool {
+	if !p.inBody || p.depth != p.bodyDepth+1 || p.hasFault || p.resp.Action == ActionFault || p.bodyStart < 0 {
+		return false
+	}
+	end, ok := findSOAPBodyEnd(p.raw, int(p.bodyStart))
+	if !ok {
+		return false
+	}
+	p.bodyEnd = int64(end)
+	return true
+}
+
+func findSOAPBodyEnd(raw string, bodyStart int) (int, bool) {
+	trimmed := strings.TrimRight(raw, " \t\r\n")
+	envCloseStart, ok := stripTrailingCloseTag(trimmed, "Envelope")
+	if !ok {
+		return 0, false
+	}
+	beforeEnv := strings.TrimRight(trimmed[:envCloseStart], " \t\r\n")
+	bodyCloseStart, ok := stripTrailingCloseTag(beforeEnv, "Body")
+	if !ok || bodyCloseStart < bodyStart {
+		return 0, false
+	}
+	return bodyCloseStart, true
+}
+
+func stripTrailingCloseTag(s, localName string) (int, bool) {
+	if !strings.HasSuffix(s, ">") {
+		return 0, false
+	}
+	lt := strings.LastIndexByte(s, '<')
+	if lt < 0 || lt+2 >= len(s) || s[lt+1] != '/' {
+		return 0, false
+	}
+	tagName := strings.TrimSpace(s[lt+2 : len(s)-1])
+	if colon := strings.LastIndexByte(tagName, ':'); colon >= 0 {
+		tagName = tagName[colon+1:]
+	}
+	if tagName != localName {
+		return 0, false
+	}
+	return lt, true
 }
 
 func (p *envelopeParser) handleToken(tok xml.Token, before, after int64) error {

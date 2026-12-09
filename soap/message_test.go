@@ -55,3 +55,20 @@ func TestNewMessage(t *testing.T) {
 		t.Errorf("got:\n%s\nwant:\n%s", message.String(), expected)
 	}
 }
+
+func TestElementDeduplicatesInheritedXMLNS(t *testing.T) {
+	ns := Namespace{Prefix: "p", Uri: "urn:example:service"}
+	root := CreateElement("Win32_Service")
+	ns.SetTo(root)
+
+	child := CreateElement("Name")
+	ns.SetTo(child) // called before AddChild
+	child.SetContent("WinRM")
+	root.AddChild(child)
+
+	got := root.String()
+	want := `<p:Win32_Service xmlns:p="urn:example:service"><p:Name>WinRM</p:Name></p:Win32_Service>`
+	if got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+}

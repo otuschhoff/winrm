@@ -181,6 +181,9 @@ func (e *Element) writeOpenTag(b *strings.Builder) {
 	b.WriteByte('<')
 	e.writeTagName(b)
 	for _, ns := range e.declaredNS {
+		if e.parent != nil && e.parent.hasDeclaredNamespace(ns) {
+			continue
+		}
 		b.WriteString(" xmlns:")
 		b.WriteString(ns.Prefix)
 		b.WriteString(`="`)

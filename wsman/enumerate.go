@@ -1,6 +1,7 @@
 package wsman
 
 import (
+	"bytes"
 	"context"
 	"encoding/xml"
 	"errors"
@@ -271,11 +272,11 @@ func parseEnumerationBody(raw []byte) (*parsedEnumeration, error) {
 	if len(raw) == 0 {
 		return &parsedEnumeration{endOfSequence: true}, nil
 	}
-	decoder := xml.NewDecoder(strings.NewReader(string(raw)))
+	decoder := xml.NewDecoder(bytes.NewReader(raw))
 	p := enumBodyParser{raw: raw}
 	for {
 		before := decoder.InputOffset()
-		tok, err := decoder.Token()
+		tok, err := decoder.RawToken()
 		if errors.Is(err, io.EOF) {
 			return &p.out, nil
 		}
@@ -338,9 +339,7 @@ func (p *enumBodyParser) handleEnd(end xml.EndElement, after int64) {
 	}
 	if p.itemDepth > 0 && p.depth == p.itemDepth {
 		if after > p.itemStart && p.itemStart >= 0 && int(after) <= len(p.raw) {
-			item := make([]byte, after-p.itemStart)
-			copy(item, p.raw[p.itemStart:after])
-			p.out.items = append(p.out.items, item)
+			p.out.items = append(p.out.items, p.raw[p.itemStart:after:after])
 		}
 		p.itemDepth = 0
 		return

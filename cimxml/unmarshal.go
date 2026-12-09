@@ -6,8 +6,83 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
+
+type structFieldSpec struct {
+	index     int
+	name      string
+	propName  string
+	lowerName string
+	anonymous bool
+}
+
+type structTypePlan struct {
+	fields []structFieldSpec
+}
+
+//nolint:gochecknoglobals // Thread-safe read-mostly reflection metadata cache keyed by reflect.Type.
+var structPlanCache sync.Map
+
+func getStructPlan(rt reflect.Type) *structTypePlan {
+	if cached, ok := structPlanCache.Load(rt); ok {
+		if plan, valid := cached.(*structTypePlan); valid {
+			return plan
+		}
+	}
+	plan := buildStructPlan(rt)
+	actual, _ := structPlanCache.LoadOrStore(rt, plan)
+	if existing, valid := actual.(*structTypePlan); valid {
+		return existing
+	}
+	return plan
+}
+
+func buildStructPlan(rt reflect.Type) *structTypePlan {
+	fields := make([]structFieldSpec, 0, rt.NumField())
+	for i := range rt.NumField() {
+		field := rt.Field(i)
+		if field.Anonymous && field.Tag.Get("cim") == "" {
+			fields = append(fields, structFieldSpec{
+				index:     i,
+				name:      field.Name,
+				anonymous: true,
+			})
+			continue
+		}
+		if !field.IsExported() {
+			continue
+		}
+		propName, skip := resolveFieldPropName(field)
+		if skip {
+			continue
+		}
+		fields = append(fields, structFieldSpec{
+			index:     i,
+			name:      field.Name,
+			propName:  propName,
+			lowerName: strings.ToLower(propName),
+		})
+	}
+	return &structTypePlan{fields: fields}
+}
+
+type propLookup struct {
+	props map[string]Value
+	lower map[string]Value
+}
+
+func (l *propLookup) get(propName, lowerName string) (Value, bool) {
+	if v, ok := l.props[propName]; ok {
+		return v, true
+	}
+	if l.lower == nil && len(l.props) > 0 {
+		l.lower = indexPropertiesLower(l.props)
+	}
+	v, ok := l.lower[lowerName]
+	return v, ok
+}
 
 // Unmarshal maps inst's Properties into the Go struct pointed to by dst using
 // `cim:"PropertyName"` struct tags (with case-insensitive field name fallback).
@@ -29,8 +104,8 @@ func (inst *Instance) Unmarshal(dst any) error {
 		return fmt.Errorf("unmarshal destination must point to a struct, got pointer to %s", elem.Kind())
 	}
 
-	lowerProps := indexPropertiesLower(inst.Properties)
-	return unmarshalStruct(elem, inst.Properties, lowerProps)
+	lookup := propLookup{props: inst.Properties}
+	return unmarshalStruct(elem, &lookup)
 }
 
 func indexPropertiesLower(props map[string]Value) map[string]Value {
@@ -41,40 +116,30 @@ func indexPropertiesLower(props map[string]Value) map[string]Value {
 	return lower
 }
 
-func unmarshalStruct(rv reflect.Value, props, lowerProps map[string]Value) error {
-	rt := rv.Type()
-	for i := range rt.NumField() {
-		if err := unmarshalStructField(rt.Field(i), rv.Field(i), props, lowerProps); err != nil {
-			return err
+func unmarshalStruct(rv reflect.Value, lookup *propLookup) error {
+	plan := getStructPlan(rv.Type())
+	for _, spec := range plan.fields {
+		fv := rv.Field(spec.index)
+		if spec.anonymous {
+			if err := unmarshalAnonymousField(fv, lookup); err != nil {
+				return err
+			}
+			continue
+		}
+		val, ok := lookup.get(spec.propName, spec.lowerName)
+		if !ok {
+			continue
+		}
+		if err := assignValue(fv, val); err != nil {
+			return fmt.Errorf("field %s (property %q): %w", spec.name, spec.propName, err)
 		}
 	}
 	return nil
 }
 
-func unmarshalStructField(field reflect.StructField, fv reflect.Value, props, lowerProps map[string]Value) error {
-	if field.Anonymous && field.Tag.Get("cim") == "" {
-		return unmarshalAnonymousField(fv, props, lowerProps)
-	}
-	if !field.IsExported() {
-		return nil
-	}
-	propName, skip := resolveFieldPropName(field)
-	if skip {
-		return nil
-	}
-	val, ok := lookupProperty(props, lowerProps, propName)
-	if !ok {
-		return nil
-	}
-	if err := assignValue(fv, val); err != nil {
-		return fmt.Errorf("field %s (property %q): %w", field.Name, propName, err)
-	}
-	return nil
-}
-
-func unmarshalAnonymousField(fv reflect.Value, props, lowerProps map[string]Value) error {
+func unmarshalAnonymousField(fv reflect.Value, lookup *propLookup) error {
 	if fv.Kind() == reflect.Struct {
-		return unmarshalStruct(fv, props, lowerProps)
+		return unmarshalStruct(fv, lookup)
 	}
 	if fv.Kind() != reflect.Pointer || fv.Type().Elem().Kind() != reflect.Struct {
 		return nil
@@ -85,7 +150,7 @@ func unmarshalAnonymousField(fv reflect.Value, props, lowerProps map[string]Valu
 		}
 		fv.Set(reflect.New(fv.Type().Elem()))
 	}
-	return unmarshalStruct(fv.Elem(), props, lowerProps)
+	return unmarshalStruct(fv.Elem(), lookup)
 }
 
 func resolveFieldPropName(field reflect.StructField) (string, bool) {
@@ -103,14 +168,6 @@ func resolveFieldPropName(field reflect.StructField) (string, bool) {
 		}
 	}
 	return field.Name, false
-}
-
-func lookupProperty(props, lowerProps map[string]Value, name string) (Value, bool) {
-	if v, ok := props[name]; ok {
-		return v, true
-	}
-	v, ok := lowerProps[strings.ToLower(name)]
-	return v, ok
 }
 
 func assignValue(fv reflect.Value, val Value) error {
@@ -136,7 +193,8 @@ func assignValue(fv reflect.Value, val Value) error {
 		if val.Instance == nil {
 			return fmt.Errorf("expected nested CIM instance for struct %s", fv.Type())
 		}
-		return unmarshalStruct(fv, val.Instance.Properties, indexPropertiesLower(val.Instance.Properties))
+		nestedLookup := propLookup{props: val.Instance.Properties}
+		return unmarshalStruct(fv, &nestedLookup)
 	}
 	return assignScalarValue(fv, val)
 }

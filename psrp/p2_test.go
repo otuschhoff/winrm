@@ -230,3 +230,30 @@ func FuzzDecodeCLIXML(f *testing.F) {
 		_, _ = DecodeCLIXML(raw)
 	})
 }
+
+func BenchmarkMarshalDecodeCLIXML(b *testing.B) {
+	obj := &PSObject{
+		TypeNames: []string{"System.Management.Automation.PSCustomObject", "System.Object"},
+		ToString:  "WinRM",
+		Extended: map[string]any{
+			"Name":        "WinRM",
+			"DisplayName": "Windows Remote Management (WS-Management)",
+			"State":       "Running",
+			"ProcessId":   int32(1234),
+			"AcceptPause": false,
+			"Tags":        []any{"core", "remoting", "kerberos"},
+		},
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		raw, err := MarshalCLIXML(obj)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if _, err := DecodeCLIXML(raw); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

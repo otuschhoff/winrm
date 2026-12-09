@@ -214,3 +214,38 @@ func FuzzParseBookmark(f *testing.F) {
 		_, _ = ParseBookmark(raw)
 	})
 }
+
+func BenchmarkParseEventXML(b *testing.B) {
+	sample := []byte(`<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+  <System>
+    <Provider Name="Microsoft-Windows-Security-Auditing" Guid="{54849625-5478-4994-A5BA-3E3B0328C30D}"/>
+    <EventID>4624</EventID>
+    <Version>2</Version>
+    <Level>0</Level>
+    <Task>12544</Task>
+    <Opcode>0</Opcode>
+    <Keywords>0x8020000000000000</Keywords>
+    <TimeCreated SystemTime="2026-12-09T14:30:00.1234567Z"/>
+    <EventRecordID>98765</EventRecordID>
+    <Channel>Security</Channel>
+    <Computer>DC01.contoso.local</Computer>
+    <Security UserID="S-1-5-18"/>
+  </System>
+  <EventData>
+    <Data Name="TargetUserName">alice</Data>
+    <Data Name="LogonType">3</Data>
+  </EventData>
+  <RenderingInfo Culture="en-US">
+    <Message>An account was successfully logged on.</Message>
+    <Level>Information</Level>
+  </RenderingInfo>
+</Event>`)
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		if _, err := ParseEventXML(sample); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
