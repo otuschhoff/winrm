@@ -39,7 +39,7 @@ func EncodeMethodInput(namespace, className, method string, params map[string]an
 	slices.Sort(keys)
 
 	for _, k := range keys {
-		val, err := toCIMValue(params[k])
+		val, err := ToValue(params[k])
 		if err != nil {
 			return nil, fmt.Errorf("encode method parameter %q: %w", k, err)
 		}
@@ -74,7 +74,9 @@ func DecodeMethodOutput(rawXML []byte) (string, map[string]Value, error) {
 	return retVal, props, nil
 }
 
-func toCIMValue(v any) (Value, error) {
+// ToValue converts a Go scalar, slice, nil, *Instance, or EndpointReference
+// into a cimxml.Value suitable for EncodeInstance or EncodeMethodInput.
+func ToValue(v any) (Value, error) {
 	if v == nil {
 		return Value{IsNull: true}, nil
 	}
@@ -138,6 +140,12 @@ func toCIMStructuredValue(v any) (Value, error) {
 			return Value{IsNull: true}, nil
 		}
 		return Value{Reference: x}, nil
+	case []byte:
+		arr := make([]Value, len(x))
+		for i, b := range x {
+			arr[i] = Value{Scalar: strconv.FormatUint(uint64(b), 10)}
+		}
+		return Value{Array: arr}, nil
 	case []string:
 		arr := make([]Value, len(x))
 		for i, s := range x {
@@ -147,7 +155,7 @@ func toCIMStructuredValue(v any) (Value, error) {
 	case []any:
 		arr := make([]Value, len(x))
 		for i, item := range x {
-			cv, err := toCIMValue(item)
+			cv, err := ToValue(item)
 			if err != nil {
 				return Value{}, err
 			}
