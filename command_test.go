@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ChrisTrenkamp/goxpath/tree/xmltree"
 	"github.com/otuschhoff/winrm/soap"
 	. "gopkg.in/check.v1"
 )
@@ -237,15 +236,11 @@ func TestCommandInputEnvelopeEdgeCases(t *testing.T) {
 
 func firstInputChunkLength(t *testing.T, request string) int {
 	t.Helper()
-	doc, err := xmltree.ParseXML(strings.NewReader(request))
-	if err != nil {
-		t.Fatal(err)
-	}
-	streams, err := xPath(doc, "//rsp:Stream[@Name='stdin']")
+	streams, err := queryTestXPath(request, "//rsp:Stream[@Name='stdin']")
 	if err != nil || len(streams) != 1 {
 		t.Fatalf("stdin streams = %d, %v", len(streams), err)
 	}
-	chunk, err := base64.StdEncoding.DecodeString(streams[0].ResValue())
+	chunk, err := base64.StdEncoding.DecodeString(streams[0])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,20 +255,16 @@ func decodeInputRequests(t *testing.T, requests []string, envelopeSize int) ([]b
 		if len(request) > envelopeSize {
 			t.Fatalf("request %d size = %d, exceeds envelope %d", index, len(request), envelopeSize)
 		}
-		doc, err := xmltree.ParseXML(strings.NewReader(request))
-		if err != nil {
-			t.Fatal(err)
-		}
-		streams, err := xPath(doc, "//rsp:Stream[@Name='stdin']")
+		streams, err := queryTestXPath(request, "//rsp:Stream[@Name='stdin']")
 		if err != nil || len(streams) != 1 {
 			t.Fatalf("request %d stdin streams = %d, %v", index, len(streams), err)
 		}
-		chunk, err := base64.StdEncoding.DecodeString(streams[0].ResValue())
+		chunk, err := base64.StdEncoding.DecodeString(streams[0])
 		if err != nil {
 			t.Fatal(err)
 		}
 		decoded.Write(chunk)
-		ends, err := xPath(doc, "//rsp:Stream[@Name='stdin']/@End")
+		ends, err := queryTestXPath(request, "//rsp:Stream[@Name='stdin']/@End")
 		if err != nil {
 			t.Fatal(err)
 		}

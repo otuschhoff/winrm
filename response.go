@@ -2,41 +2,29 @@ package winrm
 
 import (
 	"encoding/base64"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
 	"strconv"
 	"strings"
 
-	"github.com/ChrisTrenkamp/goxpath"
-	"github.com/ChrisTrenkamp/goxpath/tree"
-	"github.com/ChrisTrenkamp/goxpath/tree/xmltree"
 	"github.com/otuschhoff/winrm/soap"
 )
 
 const (
 	faultAction           = "http://schemas.dmtf.org/wbem/wsman/1/wsman/fault"
+	createResponseAction  = "http://schemas.xmlsoap.org/ws/2004/09/transfer/CreateResponse"
+	commandResponseAction = "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/CommandResponse"
 	receiveResponseAction = "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/ReceiveResponse"
+	commandStateDone      = "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/CommandState/Done"
 	operationTimeoutCode  = "2150858793"
+	streamNameStdout      = "stdout"
+	streamNameStderr      = "stderr"
 )
 
+// ErrOperationTimeout indicates a WS-Management Receive idle timeout fault.
 var ErrOperationTimeout = errors.New("WS-Management operation timeout")
-
-var (
-	actionXPath           = goxpath.MustParse("//a:Action")
-	faultCodeXPath        = goxpath.MustParse("//s:Fault/s:Code/s:Value")
-	faultSubcodeXPath     = goxpath.MustParse("//s:Fault/s:Code/s:Subcode/s:Value")
-	faultReasonXPath      = goxpath.MustParse("//s:Fault/s:Reason/s:Text")
-	faultWSManCodeXPath   = goxpath.MustParse("//f:WSManFault/@Code")
-	shellIDXPath          = goxpath.MustParse("//rsp:ShellId")
-	commandIDXPath        = goxpath.MustParse("//rsp:CommandId")
-	stdoutXPath           = goxpath.MustParse("//rsp:Stream[@Name='stdout']")
-	stderrXPath           = goxpath.MustParse("//rsp:Stream[@Name='stderr']")
-	outputCommandIDsXPath = goxpath.MustParse("//rsp:Stream/@CommandId | //rsp:CommandState/@CommandId")
-	doneStateXPath        = goxpath.MustParse("//rsp:CommandState[@State='http://schemas.microsoft.com/wbem/wsman/1/windows/shell/CommandState/Done']")
-	exitCodeXPath         = goxpath.MustParse("//rsp:CommandState/rsp:ExitCode")
-	xpathNamespaces       = soap.GetAllXPathNamespaces()
-)
 
 // SOAPFaultError describes a SOAP/WS-Management fault without retaining the
 // complete response, which may contain sensitive endpoint data.
@@ -85,124 +73,304 @@ func (b *ExecuteCommandError) Unwrap() error {
 	return b.Inner
 }
 
-func first(node tree.Node, xpath goxpath.XPathExec, name string) (string, error) {
-	nodes, err := executeXPath(node, xpath)
-	if err != nil {
-		return "", err
-	}
-	if len(nodes) < 1 {
-		return "", fmt.Errorf("missing required element %s", name)
-	}
-	return nodes[0].ResValue(), nil
+type parsedOutputStream struct {
+	name    string
+	encoded []byte
 }
 
-func optionalFirst(node tree.Node, xpath goxpath.XPathExec) string {
-	nodes, err := executeXPath(node, xpath)
-	if err != nil || len(nodes) == 0 {
-		return ""
+type parsedSOAPEnvelope struct {
+	hasAction    bool
+	action       string
+	faultCode    string
+	faultSubcode string
+	faultReason  string
+	wsmanCode    string
+	hasShellID   bool
+	shellID      string
+	hasCommandID bool
+	commandID    string
+	commandIDs   []string
+	streams      []parsedOutputStream
+	done         bool
+	hasExitCode  bool
+	exitCode     string
+}
+
+func (env *parsedSOAPEnvelope) faultError() *SOAPFaultError {
+	return &SOAPFaultError{
+		Code:      strings.TrimSpace(env.faultCode),
+		Subcode:   strings.TrimSpace(env.faultSubcode),
+		Reason:    strings.TrimSpace(env.faultReason),
+		WSManCode: strings.TrimSpace(env.wsmanCode),
 	}
-	return strings.TrimSpace(nodes[0].ResValue())
 }
 
-func any(node tree.Node, xpath goxpath.XPathExec) (bool, error) {
-	nodes, err := executeXPath(node, xpath)
-	if err != nil {
-		return false, err
+type soapEnvelopeScanner struct {
+	env            parsedSOAPEnvelope
+	collectStreams bool
+	stack          []xml.Name
+	inFault        int
+	inFaultCode    int
+	inFaultSubcode int
+	inFaultReason  int
+	inCommandState int
+	captureKind    uint8
+	captureBuf     []byte
+	streamName     string
+}
+
+const (
+	captureNone uint8 = iota
+	captureAction
+	captureFaultCode
+	captureFaultSubcode
+	captureFaultReason
+	captureShellID
+	captureCommandID
+	captureStream
+	captureExitCode
+)
+
+func parseSOAPEnvelope(response string, collectStreams bool) (*parsedSOAPEnvelope, error) {
+	decoder := xml.NewDecoder(strings.NewReader(response))
+	scanner := soapEnvelopeScanner{collectStreams: collectStreams}
+	for {
+		token, err := decoder.Token()
+		if errors.Is(err, io.EOF) {
+			return &scanner.env, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("decode soap xml: %w", err)
+		}
+		switch tok := token.(type) {
+		case xml.StartElement:
+			scanner.handleStart(tok)
+		case xml.CharData:
+			if scanner.captureKind != captureNone {
+				scanner.captureBuf = append(scanner.captureBuf, tok...)
+			}
+		case xml.EndElement:
+			scanner.handleEnd(tok)
+		}
 	}
-	if len(nodes) > 0 {
-		return true, nil
+}
+
+func (s *soapEnvelopeScanner) handleStart(start xml.StartElement) {
+	s.stack = append(s.stack, start.Name)
+	switch start.Name.Space {
+	case soap.NS_ADDRESSING:
+		if start.Name.Local == "Action" && !s.env.hasAction {
+			s.startCapture(captureAction)
+		}
+	case soap.NS_SOAP_ENV:
+		s.handleSOAPEnvStart(start.Name.Local)
+	case soap.NS_WSMAN_FAULT:
+		if start.Name.Local == "WSManFault" && s.env.wsmanCode == "" {
+			if code, ok := findXMLAttr(start.Attr, "Code"); ok {
+				s.env.wsmanCode = code
+			}
+		}
+	case soap.NS_WIN_SHELL:
+		s.handleWinShellStart(start)
 	}
-	return false, nil
 }
 
-func xPath(node tree.Node, xpath string) (tree.NodeSet, error) {
-	return executeXPath(node, goxpath.MustParse(xpath))
+func (s *soapEnvelopeScanner) handleSOAPEnvStart(local string) {
+	switch local {
+	case "Fault":
+		s.inFault++
+	case "Code":
+		if s.inFault > 0 {
+			s.inFaultCode++
+		}
+	case "Subcode":
+		if s.inFaultCode > 0 {
+			s.inFaultSubcode++
+		}
+	case "Reason":
+		if s.inFault > 0 {
+			s.inFaultReason++
+		}
+	case "Value":
+		if s.inFaultSubcode > 0 && s.env.faultSubcode == "" {
+			s.startCapture(captureFaultSubcode)
+		} else if s.inFaultCode > 0 && s.inFaultSubcode == 0 && s.env.faultCode == "" {
+			s.startCapture(captureFaultCode)
+		}
+	case "Text":
+		if s.inFaultReason > 0 && s.env.faultReason == "" {
+			s.startCapture(captureFaultReason)
+		}
+	}
 }
 
-func executeXPath(node tree.Node, xpath goxpath.XPathExec) (tree.NodeSet, error) {
-	return xpath.ExecNode(node, xpathNamespaces)
+func (s *soapEnvelopeScanner) handleWinShellStart(start xml.StartElement) {
+	switch start.Name.Local {
+	case "ShellId":
+		if !s.env.hasShellID {
+			s.startCapture(captureShellID)
+		}
+	case "CommandId":
+		if !s.env.hasCommandID {
+			s.startCapture(captureCommandID)
+		}
+	case "Stream":
+		s.handleStreamStart(start.Attr)
+	case "CommandState":
+		s.handleCommandStateStart(start.Attr)
+	case "ExitCode":
+		if s.inCommandState > 0 && !s.env.hasExitCode {
+			s.startCapture(captureExitCode)
+		}
+	}
 }
 
-func newExecuteCommandError(response string, format string, args ...interface{}) *ExecuteCommandError {
+func (s *soapEnvelopeScanner) handleStreamStart(attrs []xml.Attr) {
+	if cmdID, ok := findXMLAttr(attrs, "CommandId"); ok {
+		s.env.commandIDs = append(s.env.commandIDs, cmdID)
+	}
+	if !s.collectStreams {
+		return
+	}
+	if name, ok := findXMLAttr(attrs, "Name"); ok && (name == streamNameStdout || name == streamNameStderr) {
+		s.streamName = name
+		s.startCapture(captureStream)
+	}
+}
+
+func (s *soapEnvelopeScanner) handleCommandStateStart(attrs []xml.Attr) {
+	s.inCommandState++
+	if cmdID, ok := findXMLAttr(attrs, "CommandId"); ok {
+		s.env.commandIDs = append(s.env.commandIDs, cmdID)
+	}
+	if state, ok := findXMLAttr(attrs, "State"); ok && state == commandStateDone {
+		s.env.done = true
+	}
+}
+
+func (s *soapEnvelopeScanner) startCapture(kind uint8) {
+	s.captureKind = kind
+	s.captureBuf = s.captureBuf[:0]
+}
+
+func (s *soapEnvelopeScanner) handleEnd(end xml.EndElement) {
+	if s.captureKind != captureNone {
+		s.finishCapture()
+	}
+	if len(s.stack) > 0 {
+		s.stack = s.stack[:len(s.stack)-1]
+	}
+	switch end.Name.Space {
+	case soap.NS_SOAP_ENV:
+		switch end.Name.Local {
+		case "Fault":
+			s.inFault = max(0, s.inFault-1)
+		case "Code":
+			s.inFaultCode = max(0, s.inFaultCode-1)
+		case "Subcode":
+			s.inFaultSubcode = max(0, s.inFaultSubcode-1)
+		case "Reason":
+			s.inFaultReason = max(0, s.inFaultReason-1)
+		}
+	case soap.NS_WIN_SHELL:
+		if end.Name.Local == "CommandState" {
+			s.inCommandState = max(0, s.inCommandState-1)
+		}
+	}
+}
+
+func (s *soapEnvelopeScanner) finishCapture() {
+	switch s.captureKind {
+	case captureAction:
+		s.env.hasAction = true
+		s.env.action = strings.TrimSpace(string(s.captureBuf))
+	case captureFaultCode:
+		s.env.faultCode = string(s.captureBuf)
+	case captureFaultSubcode:
+		s.env.faultSubcode = string(s.captureBuf)
+	case captureFaultReason:
+		s.env.faultReason = string(s.captureBuf)
+	case captureShellID:
+		s.env.hasShellID = true
+		s.env.shellID = strings.TrimSpace(string(s.captureBuf))
+	case captureCommandID:
+		s.env.hasCommandID = true
+		s.env.commandID = strings.TrimSpace(string(s.captureBuf))
+	case captureStream:
+		encoded := make([]byte, len(s.captureBuf))
+		copy(encoded, s.captureBuf)
+		s.env.streams = append(s.env.streams, parsedOutputStream{
+			name:    s.streamName,
+			encoded: encoded,
+		})
+	case captureExitCode:
+		s.env.hasExitCode = true
+		s.env.exitCode = strings.TrimSpace(string(s.captureBuf))
+	}
+	s.captureKind = captureNone
+}
+
+func findXMLAttr(attrs []xml.Attr, local string) (string, bool) {
+	for _, attr := range attrs {
+		if attr.Name.Local == local {
+			return attr.Value, true
+		}
+	}
+	return "", false
+}
+
+func newExecuteCommandError(response string, format string, args ...any) *ExecuteCommandError {
 	return &ExecuteCommandError{fmt.Errorf(format, args...), response}
 }
 
-func parseSOAPFault(doc tree.Node) *SOAPFaultError {
-	return &SOAPFaultError{
-		Code:      optionalFirst(doc, faultCodeXPath),
-		Subcode:   optionalFirst(doc, faultSubcodeXPath),
-		Reason:    optionalFirst(doc, faultReasonXPath),
-		WSManCode: optionalFirst(doc, faultWSManCodeXPath),
-	}
-}
-
 func parseSOAPFaultResponse(response string) (*SOAPFaultError, error) {
-	doc, err := xmltree.ParseXML(strings.NewReader(response))
+	env, err := parseSOAPEnvelope(response, false)
 	if err != nil {
 		return nil, fmt.Errorf("parse SOAP fault: %w", err)
 	}
-	action, err := responseAction(doc)
-	if err != nil {
-		return nil, fmt.Errorf("parse SOAP fault action: %w", err)
+	if !env.hasAction {
+		return nil, errors.New("parse SOAP fault action: missing required element //a:Action")
 	}
-	if action != faultAction {
-		return nil, fmt.Errorf("response action %q is not a SOAP fault", action)
+	if env.action != faultAction {
+		return nil, fmt.Errorf("response action %q is not a SOAP fault", env.action)
 	}
-	return parseSOAPFault(doc), nil
+	return env.faultError(), nil
 }
 
-func responseAction(doc tree.Node) (string, error) {
-	action, err := first(doc, actionXPath, "//a:Action")
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(action), nil
-}
-
-func parseResponse(response, expectedAction string, idXPath goxpath.XPathExec, idName string) (string, error) {
-	doc, err := xmltree.ParseXML(strings.NewReader(response))
+func parseResponseID(response, expectedAction, idName string, extract func(*parsedSOAPEnvelope) (string, bool)) (string, error) {
+	env, err := parseSOAPEnvelope(response, false)
 	if err != nil {
 		return "", newExecuteCommandError(response, "parsing xml response: %w", err)
 	}
-
-	action, err := responseAction(doc)
-	if err != nil {
-		return "", newExecuteCommandError(response, "getting response action: %w", err)
+	if !env.hasAction {
+		return "", newExecuteCommandError(response, "getting response action: missing required element //a:Action")
 	}
-
-	if action == faultAction {
-		return "", &ExecuteCommandError{Inner: parseSOAPFault(doc), Body: response}
+	if env.action == faultAction {
+		return "", &ExecuteCommandError{Inner: env.faultError(), Body: response}
 	}
-	if action == expectedAction {
-		id, err := first(doc, idXPath, idName)
-		if err != nil {
-			return "", newExecuteCommandError(response, "finding %v: %w", idName, err)
-		}
-		id = strings.TrimSpace(id)
-		if id == "" {
-			return "", newExecuteCommandError(response, "missing required %s", strings.TrimPrefix(idName, "//rsp:"))
-		}
-		return id, nil
+	if env.action != expectedAction {
+		return "", newExecuteCommandError(response, "unsupported action: %v", env.action)
 	}
-	return "", newExecuteCommandError(response, "unsupported action: %v", action)
+	id, present := extract(env)
+	if !present {
+		return "", newExecuteCommandError(response, "finding //rsp:%s: missing required element //rsp:%s", idName, idName)
+	}
+	if id == "" {
+		return "", newExecuteCommandError(response, "missing required %s", idName)
+	}
+	return id, nil
 }
 
 func ParseOpenShellResponse(response string) (string, error) {
-	return parseResponse(
-		response,
-		"http://schemas.xmlsoap.org/ws/2004/09/transfer/CreateResponse",
-		shellIDXPath,
-		"//rsp:ShellId",
-	)
+	return parseResponseID(response, createResponseAction, "ShellId", func(env *parsedSOAPEnvelope) (string, bool) {
+		return env.shellID, env.hasShellID
+	})
 }
 
 func ParseExecuteCommandResponse(response string) (string, error) {
-	return parseResponse(
-		response,
-		"http://schemas.microsoft.com/wbem/wsman/1/windows/shell/CommandResponse",
-		commandIDXPath,
-		"//rsp:CommandId",
-	)
+	return parseResponseID(response, commandResponseAction, "CommandId", func(env *parsedSOAPEnvelope) (string, bool) {
+		return env.commandID, env.hasCommandID
+	})
 }
 
 // ParseSlurpOutputErrResponse ParseSlurpOutputErrResponse
@@ -211,126 +379,112 @@ func ParseSlurpOutputErrResponse(response string, stdout, stderr io.Writer) (boo
 }
 
 func parseSlurpOutputErrResponse(response string, stdout, stderr io.Writer, expectedCommandID string) (bool, int, error) {
-	doc, err := xmltree.ParseXML(strings.NewReader(response))
+	env, err := parseSOAPEnvelope(response, true)
 	if err != nil {
 		return false, 0, err
 	}
-	if validateErr := validateOutputEnvelope(doc, expectedCommandID); validateErr != nil {
+	if validateErr := validateOutputEnvelope(env, expectedCommandID); validateErr != nil {
 		return false, 0, validateErr
 	}
 
-	stdouts, err := executeXPath(doc, stdoutXPath)
-	if err != nil {
-		return false, 0, err
-	}
-	for _, node := range stdouts {
-		if writeErr := writeOutputStream(stdout, "stdout", node.ResValue()); writeErr != nil {
-			return false, 0, writeErr
+	var decodeBuf []byte
+	for _, stream := range env.streams {
+		target := stderr
+		if stream.name == streamNameStdout {
+			target = stdout
 		}
-	}
-	stderrs, err := executeXPath(doc, stderrXPath)
-	if err != nil {
-		return false, 0, err
-	}
-	for _, node := range stderrs {
-		if writeErr := writeOutputStream(stderr, "stderr", node.ResValue()); writeErr != nil {
+		var writeErr error
+		decodeBuf, writeErr = writeOutputStreamBytes(target, stream.name, stream.encoded, decodeBuf)
+		if writeErr != nil {
 			return false, 0, writeErr
 		}
 	}
 
-	return outputCompletion(doc)
+	return outputCompletion(env)
 }
 
 // ParseSlurpOutputResponse ParseSlurpOutputResponse
 func ParseSlurpOutputResponse(response string, stream io.Writer, streamType string) (bool, int, error) {
-	doc, err := xmltree.ParseXML(strings.NewReader(response))
+	env, err := parseSOAPEnvelope(response, true)
 	if err != nil {
 		return false, 0, err
 	}
-	if validateErr := validateOutputEnvelope(doc, ""); validateErr != nil {
+	if validateErr := validateOutputEnvelope(env, ""); validateErr != nil {
 		return false, 0, validateErr
 	}
-
-	var streamXPath goxpath.XPathExec
-	switch streamType {
-	case "stdout":
-		streamXPath = stdoutXPath
-	case "stderr":
-		streamXPath = stderrXPath
-	default:
+	if streamType != streamNameStdout && streamType != streamNameStderr {
 		return false, 0, fmt.Errorf("unsupported stream %q", streamType)
 	}
-	nodes, err := executeXPath(doc, streamXPath)
-	if err != nil {
-		return false, 0, err
-	}
-	for _, node := range nodes {
-		if err := writeOutputStream(stream, streamType, node.ResValue()); err != nil {
-			return false, 0, err
+
+	var decodeBuf []byte
+	for _, item := range env.streams {
+		if item.name != streamType {
+			continue
+		}
+		var writeErr error
+		decodeBuf, writeErr = writeOutputStreamBytes(stream, streamType, item.encoded, decodeBuf)
+		if writeErr != nil {
+			return false, 0, writeErr
 		}
 	}
-	return outputCompletion(doc)
+	return outputCompletion(env)
 }
 
-func validateOutputEnvelope(doc tree.Node, expectedCommandID string) error {
-	action, err := responseAction(doc)
-	if err != nil {
-		return fmt.Errorf("getting response action: %w", err)
+func validateOutputEnvelope(env *parsedSOAPEnvelope, expectedCommandID string) error {
+	if !env.hasAction {
+		return errors.New("getting response action: missing required element //a:Action")
 	}
-	if action == faultAction {
-		return parseSOAPFault(doc)
+	if env.action == faultAction {
+		return env.faultError()
 	}
-	if action != receiveResponseAction {
-		return fmt.Errorf("unsupported action: %s", action)
+	if env.action != receiveResponseAction {
+		return fmt.Errorf("unsupported action: %s", env.action)
 	}
 	if expectedCommandID == "" {
 		return nil
 	}
-	nodes, err := executeXPath(doc, outputCommandIDsXPath)
-	if err != nil {
-		return err
-	}
-	if len(nodes) == 0 {
+	if len(env.commandIDs) == 0 {
 		return errors.New("missing command ID in output response")
 	}
-	for _, node := range nodes {
-		if actual := strings.TrimSpace(node.ResValue()); actual != expectedCommandID {
-			return fmt.Errorf("unexpected command ID %q, expected %q", actual, expectedCommandID)
+	for _, actual := range env.commandIDs {
+		if strings.TrimSpace(actual) != expectedCommandID {
+			return fmt.Errorf("unexpected command ID %q, expected %q", strings.TrimSpace(actual), expectedCommandID)
 		}
 	}
 	return nil
 }
 
-func outputCompletion(doc tree.Node) (bool, int, error) {
-	ended, err := any(doc, doneStateXPath)
-	if err != nil {
-		return false, 0, err
-	}
-	if !ended {
+func outputCompletion(env *parsedSOAPEnvelope) (bool, int, error) {
+	if !env.done {
 		return false, 0, nil
 	}
-	exit, err := first(doc, exitCodeXPath, "//rsp:CommandState/rsp:ExitCode")
-	if err != nil {
-		return false, 0, fmt.Errorf("missing required ExitCode: %w", err)
+	if !env.hasExitCode {
+		return false, 0, errors.New("missing required ExitCode: missing required element //rsp:CommandState/rsp:ExitCode")
 	}
-	exitCode, err := strconv.Atoi(strings.TrimSpace(exit))
+	exitCode, err := strconv.Atoi(env.exitCode)
 	if err != nil {
-		return false, 0, fmt.Errorf("parse command exit code %q: %w", exit, err)
+		return false, 0, fmt.Errorf("parse command exit code %q: %w", env.exitCode, err)
 	}
 	return true, exitCode, nil
 }
 
-func writeOutputStream(writer io.Writer, stream, encoded string) error {
-	content, err := base64.StdEncoding.DecodeString(encoded)
+func writeOutputStreamBytes(writer io.Writer, stream string, encoded, decodeBuf []byte) ([]byte, error) {
+	needed := base64.StdEncoding.DecodedLen(len(encoded))
+	if cap(decodeBuf) < needed {
+		decodeBuf = make([]byte, needed)
+	} else {
+		decodeBuf = decodeBuf[:needed]
+	}
+	n, err := base64.StdEncoding.Decode(decodeBuf, encoded)
 	if err != nil {
-		return fmt.Errorf("decode %s stream: %w", stream, err)
+		return decodeBuf, fmt.Errorf("decode %s stream: %w", stream, err)
 	}
-	written, err := writer.Write(content)
+	written, err := writer.Write(decodeBuf[:n])
 	if err != nil {
-		return fmt.Errorf("write %s stream: %w", stream, err)
+		return decodeBuf, fmt.Errorf("write %s stream: %w", stream, err)
 	}
-	if written != len(content) {
-		return fmt.Errorf("write %s stream: %w", stream, io.ErrShortWrite)
+	if written != n {
+		return decodeBuf, fmt.Errorf("write %s stream: %w", stream, io.ErrShortWrite)
 	}
-	return nil
+	return decodeBuf, nil
 }

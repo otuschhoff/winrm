@@ -14,12 +14,18 @@ const (
 	kerberosEncryptedProtocol      = "application/HTTP-SPNEGO-session-encrypted"
 	kerberosMultipartBoundary      = "Encrypted Boundary"
 	kerberosSOAPContentType        = soapXMLContentType
+	kerberosEncryptedContentType   = `multipart/encrypted;protocol="` + kerberosEncryptedProtocol + `";boundary="` + kerberosMultipartBoundary + `"`
 	kerberosMaxWrapOverhead        = 256
 	kerberosMaxMetadataSize        = 4096
+	kerberosSealMetadataReserve    = 256
 	kerberosGSSLengthPrefixSize    = 4
 	kerberosMinEncryptedStreamSize = kerberosGSSLengthPrefixSize + 1
 	kerberosStreamMarkerHeader     = "Content-Type: application/octet-stream\r\n"
 	kerberosMultipartStreamMarker  = "\t" + kerberosStreamMarkerHeader
+	kerberosDefaultMarkerStr       = "--" + kerberosMultipartBoundary
+	kerberosSealHeaderPrefix       = kerberosDefaultMarkerStr + "\r\n\tContent-Type: " + kerberosEncryptedProtocol + "\r\n\tOriginalContent: type=" + kerberosSOAPContentType + ";Length="
+	kerberosSealHeaderMid          = "\r\n" + kerberosDefaultMarkerStr + "\r\n" + kerberosMultipartStreamMarker
+	kerberosSealFooter             = kerberosDefaultMarkerStr + "--\r\n"
 )
 
 type kerberosMessageFramer struct {
@@ -57,25 +63,25 @@ func (framer *kerberosMessageFramer) seal(message []byte, protector kerberosMess
 		return "", nil, errors.New("wrapped Kerberos token exceeds overhead limit")
 	}
 
-	marker := "--" + kerberosMultipartBoundary
-	var body bytes.Buffer
-	fmt.Fprintf(&body, "%s\r\n", marker)
-	fmt.Fprintf(&body, "\tContent-Type: %s\r\n", kerberosEncryptedProtocol)
-	fmt.Fprintf(&body, "\tOriginalContent: type=%s;Length=%d\r\n", kerberosSOAPContentType, len(message))
-	fmt.Fprintf(&body, "%s\r\n", marker)
-	body.WriteString("\tContent-Type: application/octet-stream\r\n")
 	if len(header) > kerberosMaxWrapOverhead {
 		return "", nil, fmt.Errorf("wrapped Kerberos header length %d exceeds limit %d", len(header), kerberosMaxWrapOverhead)
 	}
-	if err := binary.Write(&body, binary.LittleEndian, uint32(len(header))); err != nil { //nolint:gosec // length is bounded by kerberosMaxWrapOverhead above.
-		return "", nil, err
-	}
+
+	var body bytes.Buffer
+	body.Grow(len(kerberosSealHeaderPrefix) + len(kerberosSealHeaderMid) + kerberosGSSLengthPrefixSize + len(header) + len(payload) + len(kerberosSealFooter) + kerberosSealMetadataReserve)
+	body.WriteString(kerberosSealHeaderPrefix)
+	const decimalBase = 10
+	var lenBuf [20]byte
+	body.Write(strconv.AppendInt(lenBuf[:0], int64(len(message)), decimalBase))
+	body.WriteString(kerberosSealHeaderMid)
+	var headerLenPrefix [kerberosGSSLengthPrefixSize]byte
+	binary.LittleEndian.PutUint32(headerLenPrefix[:], uint32(len(header))) //nolint:gosec // length is bounded by kerberosMaxWrapOverhead above.
+	body.Write(headerLenPrefix[:])
 	body.Write(header)
 	body.Write(payload)
-	fmt.Fprintf(&body, "%s--\r\n", marker)
+	body.WriteString(kerberosSealFooter)
 
-	contentType := fmt.Sprintf(`multipart/encrypted;protocol="%s";boundary="%s"`, kerberosEncryptedProtocol, kerberosMultipartBoundary)
-	return contentType, body.Bytes(), nil
+	return kerberosEncryptedContentType, body.Bytes(), nil
 }
 
 func (framer *kerberosMessageFramer) open(contentType string, body []byte, protector kerberosMessageProtector) ([]byte, error) {

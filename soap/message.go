@@ -1,64 +1,48 @@
 package soap
 
-import (
-	"github.com/masterzen/simplexml/dom"
-)
-
 type SoapMessage struct {
-	document *dom.Document
-	envelope *dom.Element
+	document *Document
+	envelope *Element
 	header   *SoapHeader
-	body     *dom.Element
+	body     *Element
 }
 
-type MessageBuilder interface {
-	SetBody(*dom.Element)
-	NewBody() *dom.Element
-	CreateElement(*dom.Element, string, dom.Namespace) *dom.Element
-	CreateBodyElement(string, dom.Namespace) *dom.Element
-	Header() *SoapHeader
-	Doc() *dom.Document
-	Free()
-	String() string
-}
-
-func NewMessage() (message *SoapMessage) {
-	doc := dom.CreateDocument()
-	e := dom.CreateElement("Envelope")
+func NewMessage() *SoapMessage {
+	doc := CreateDocument()
+	e := CreateElement("Envelope")
 	doc.SetRoot(e)
 	AddUsualNamespaces(e)
 	DOM_NS_SOAP_ENV.SetTo(e)
 
-	message = &SoapMessage{document: doc, envelope: e}
-	return
+	return &SoapMessage{document: doc, envelope: e}
 }
 
-func (message *SoapMessage) NewBody() (body *dom.Element) {
-	body = dom.CreateElement("Body")
+func (message *SoapMessage) NewBody() *Element {
+	body := CreateElement("Body")
 	message.envelope.AddChild(body)
 	DOM_NS_SOAP_ENV.SetTo(body)
-	return
+	return body
 }
 
 func (message *SoapMessage) String() string {
 	return message.document.String()
 }
 
-func (message *SoapMessage) Doc() *dom.Document {
+func (message *SoapMessage) Doc() *Document {
 	return message.document
 }
 
 func (message *SoapMessage) Free() {
 }
 
-func (message *SoapMessage) CreateElement(parent *dom.Element, name string, ns dom.Namespace) (element *dom.Element) {
-	element = dom.CreateElement(name)
+func (message *SoapMessage) CreateElement(parent *Element, name string, ns Namespace) *Element {
+	element := CreateElement(name)
 	parent.AddChild(element)
 	ns.SetTo(element)
-	return
+	return element
 }
 
-func (message *SoapMessage) CreateBodyElement(name string, ns dom.Namespace) (element *dom.Element) {
+func (message *SoapMessage) CreateBodyElement(name string, ns Namespace) *Element {
 	if message.body == nil {
 		message.body = message.NewBody()
 	}

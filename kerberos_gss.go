@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/otuschhoff/gokrb5/v8/gssapi"
 )
@@ -47,16 +48,14 @@ func (adapter *kerberosGSSAdapter) wrap(message []byte) ([]byte, []byte, error) 
 	if overhead < kerberosGSSHeaderLength+kerberosGSSConfounderLength || overhead > kerberosMaxWrapOverhead {
 		return nil, nil, fmt.Errorf("wrapped Kerberos token overhead %d is invalid", overhead)
 	}
-	body := append([]byte(nil), token[kerberosGSSHeaderLength:]...)
 	rrc := overhead - kerberosGSSHeaderLength - kerberosGSSConfounderLength
 	if rrc > int(^uint16(0)) {
 		return nil, nil, errors.New("wrapped Kerberos token rotation is too large")
 	}
 	binary.BigEndian.PutUint16(token[6:8], uint16(rrc))
-	rotateKerberosRight(body, rrc)
-	header := append([]byte(nil), token[:kerberosGSSHeaderLength]...)
-	header = append(header, body[:overhead-kerberosGSSHeaderLength]...)
-	payload := append([]byte(nil), body[overhead-kerberosGSSHeaderLength:]...)
+	rotateKerberosRight(token[kerberosGSSHeaderLength:], rrc)
+	header := token[:overhead:overhead]
+	payload := token[overhead:]
 	return header, payload, nil
 }
 
@@ -88,8 +87,17 @@ func rotateKerberosRight(value []byte, count int) {
 	if count == 0 {
 		return
 	}
-	rotated := append(append([]byte(nil), value[len(value)-count:]...), value[:len(value)-count]...)
-	copy(value, rotated)
+	if count <= kerberosMaxWrapOverhead {
+		var scratch [kerberosMaxWrapOverhead]byte
+		tail := scratch[:count]
+		copy(tail, value[len(value)-count:])
+		copy(value[count:], value[:len(value)-count])
+		copy(value[:count], tail)
+		return
+	}
+	slices.Reverse(value)
+	slices.Reverse(value[:count])
+	slices.Reverse(value[count:])
 }
 
 func validateKerberosGSSHeader(header []byte) error {

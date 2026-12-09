@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/ChrisTrenkamp/goxpath/tree/xmltree"
 	. "gopkg.in/check.v1"
 )
 
@@ -174,18 +173,16 @@ func runWinRMFakeServer(c *C, expectedStdin string) (*httptest.Server, string, i
 			fmt.Fprintln(w, executeCommandResponse)
 		} else if strings.Contains(body, "shell/Send") {
 			var stdin bytes.Buffer
-			doc, err := xmltree.ParseXML(strings.NewReader(body))
+			ends, err := queryTestXPath(body, "//rsp:Stream[@Name='stdin']/@End")
 			c.Assert(err, IsNil)
-			end, err := xPath(doc, "//rsp:Stream[@Name='stdin']/@End")
-			c.Assert(err, IsNil)
-			if end.Bool() {
+			if len(ends) > 0 {
 				w.WriteHeader(http.StatusOK)
 				return
 			}
-			stdins, err := xPath(doc, "//rsp:Stream[@Name='stdin']")
+			stdins, err := queryTestXPath(body, "//rsp:Stream[@Name='stdin']")
 			c.Assert(err, IsNil)
-			for _, node := range stdins {
-				content, _ := base64.StdEncoding.DecodeString(node.ResValue())
+			for _, encoded := range stdins {
+				content, _ := base64.StdEncoding.DecodeString(encoded)
 				stdin.Write(content)
 			}
 			c.Assert(stdin.String(), Equals, expectedStdin)

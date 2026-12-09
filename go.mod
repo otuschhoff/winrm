@@ -3,14 +3,10 @@ module github.com/otuschhoff/winrm
 go 1.26.0
 
 require (
-	github.com/ChrisTrenkamp/goxpath v0.0.0-20210404020558-97928f7e12b6
 	github.com/alexbrainman/sspi v0.0.0-20250919150558-7d374ff0d59e
-	github.com/google/go-cmp v0.6.0 // indirect
 	github.com/kr/pretty v0.1.0 // indirect
-	github.com/masterzen/simplexml v0.0.0-20190410153822-31eea3082786
 	github.com/otuschhoff/gokrb5/v8 v8.6.3
 	golang.org/x/term v0.48.0
-	golang.org/x/text v0.44.0 // indirect
 	gopkg.in/check.v1 v1.0.0-20180628173108-788fd7840127
 )
 

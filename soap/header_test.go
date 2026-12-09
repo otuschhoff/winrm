@@ -3,7 +3,6 @@ package soap
 import (
 	"testing"
 
-	"github.com/masterzen/simplexml/dom"
 	. "gopkg.in/check.v1"
 )
 
@@ -21,9 +20,9 @@ func (s *MySuite) TestNewHeader(c *C) {
 }
 
 func initDocument() (h *SoapHeader) {
-	doc := dom.CreateDocument()
+	doc := CreateDocument()
 	doc.PrettyPrint = true
-	e := dom.CreateElement("Envelope")
+	e := CreateElement("Envelope")
 	doc.SetRoot(e)
 	AddUsualNamespaces(e)
 	DOM_NS_SOAP_ENV.SetTo(e)

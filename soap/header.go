@@ -2,8 +2,6 @@ package soap
 
 import (
 	"strconv"
-
-	"github.com/masterzen/simplexml/dom"
 )
 
 type HeaderOption struct {
@@ -27,21 +25,6 @@ type SoapHeader struct {
 	resourceURI     string
 	options         []HeaderOption
 	message         *SoapMessage
-}
-
-type HeaderBuilder interface {
-	To(string) *SoapHeader
-	ReplyTo(string) *SoapHeader
-	MaxEnvelopeSize(int) *SoapHeader
-	Timeout(string) *SoapHeader
-	Locale(string) *SoapHeader
-	Id(string) *SoapHeader
-	Action(string) *SoapHeader
-	ShellId(string) *SoapHeader
-	resourceURI(string) *SoapHeader
-	AddOption(*HeaderOption) *SoapHeader
-	Options([]HeaderOption) *SoapHeader
-	Build(*SoapMessage) *SoapMessage
 }
 
 func (sh *SoapHeader) To(uri string) *SoapHeader {
@@ -166,14 +149,14 @@ func (sh *SoapHeader) Build() *SoapMessage {
 	return sh.message
 }
 
-func (sh *SoapHeader) createElement(parent *dom.Element, name string, ns dom.Namespace) *dom.Element {
-	element := dom.CreateElement(name)
+func (sh *SoapHeader) createElement(parent *Element, name string, ns Namespace) *Element {
+	element := CreateElement(name)
 	parent.AddChild(element)
 	ns.SetTo(element)
 	return element
 }
 
-func (sh *SoapHeader) createMUElement(parent *dom.Element, name string, ns dom.Namespace, mustUnderstand bool) *dom.Element {
+func (sh *SoapHeader) createMUElement(parent *Element, name string, ns Namespace, mustUnderstand bool) *Element {
 	element := sh.createElement(parent, name, ns)
 	value := "false"
 	if mustUnderstand {

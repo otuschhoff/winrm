@@ -2,19 +2,17 @@ package soap
 
 import (
 	"testing"
-
-	"github.com/masterzen/simplexml/dom"
 )
 
 func TestAddUsualNamespaces(t *testing.T) {
-	doc := dom.CreateDocument()
-	root := dom.CreateElement("root")
+	doc := CreateDocument()
+	root := CreateElement("root")
 	doc.SetRoot(root)
 	AddUsualNamespaces(root)
 
-	for ns := range root.DeclaredNamespaces() {
+	for _, ns := range root.DeclaredNamespaces() {
 		found := false
-		for ns2 := range MostUsed {
+		for _, ns2 := range MostUsed {
 			if ns2 == ns {
 				found = true
 			}
@@ -26,8 +24,8 @@ func TestAddUsualNamespaces(t *testing.T) {
 }
 
 func TestSetTo(t *testing.T) {
-	doc := dom.CreateDocument()
-	root := dom.CreateElement("root")
+	doc := CreateDocument()
+	root := CreateElement("root")
 	doc.SetRoot(root)
 	DOM_NS_SOAP_ENV.SetTo(root)
 
