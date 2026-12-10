@@ -6,6 +6,8 @@ import (
 	"io"
 	"strings"
 	"testing"
+
+	adprompt "github.com/otuschhoff/adbind/ad/kerberos/prompt"
 )
 
 func TestCobraLongFlagsAndMixedSyntax(t *testing.T) {
@@ -104,5 +106,39 @@ func TestShellToggleValueString(t *testing.T) {
 	v := &shellToggleValue{target: &mode, enabledMode: shellPowerShell, disabledMode: shellCmd}
 	if v.String() != "true" || v.Type() != "bool" {
 		t.Fatalf("unexpected String/Type: %q / %q", v.String(), v.Type())
+	}
+}
+
+func TestKerberosPromptRequestAndErrorSummaries(t *testing.T) {
+	req := buildKerberosPromptRequest(options{
+		user:  "ot@eu.socionext.com",
+		auth:  authKerberos,
+		realm: "",
+	})
+	if req.ExpectedPrincipal != "ot@EU.SOCIONEXT.COM" || req.Realm != "eu.socionext.com" || !req.SuppressPersistNotice {
+		t.Fatalf("unexpected prompt request: %+v", req)
+	}
+
+	// Explicit FILE: prefix is stripped by resolveAmbientKerberosCredentials.
+	o := options{auth: authKerberos, ccache: "FILE:/tmp/krb5cc_12345"}
+	if err := resolveAmbientKerberosCredentials(context.Background(), &o); err != nil {
+		t.Fatalf("resolveAmbientKerberosCredentials(FILE:): %v", err)
+	}
+	if o.ccache != "/tmp/krb5cc_12345" {
+		t.Fatalf("expected stripped FILE: path, got %q", o.ccache)
+	}
+
+	// Prompt sentinel errors map to clean CLI summaries.
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{adprompt.ErrNoTerminal, "interactive terminal"},
+		{adprompt.ErrEmptyPassword, "No password was entered"},
+		{adprompt.ErrInvalidUsername, "Kerberos username is invalid"},
+	} {
+		if got := formatCLIError(tc.err); !strings.Contains(got, tc.want) {
+			t.Fatalf("formatCLIError(%v) = %q, want substring %q", tc.err, got, tc.want)
+		}
 	}
 }

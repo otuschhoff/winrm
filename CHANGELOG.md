@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.1] - 2026-12-10
+
+### Changed
+
+- **Kerberos Credential Sourcing & Prompting (`adbind/ad` + `gokrb5/v9`):**
+  - Added `github.com/otuschhoff/adbind/ad v0.22.1` and upgraded `github.com/otuschhoff/gokrb5/v8` → `github.com/otuschhoff/gokrb5/v9 v9.1.2` across the module.
+  - Added ambient Kerberos FILE ccache discovery (`KRB5CCNAME` and `/tmp/krb5cc_<euid>`) and explicit `FILE:` prefix normalization via `ad/kerberos.ResolveFileCCacheDetailed` and `ad/kerberos.New`/`Acquire`/`Lease.Identity` in `internal/cliauth/kerberos.go` and `cmd/winrm`.
+  - Migrated interactive Kerberos password fallback prompting in `cmd/winrm` to `github.com/otuschhoff/adbind/ad/kerberos/prompt` with secret slice zeroing (`clear`) and mapped prompt sentinel errors (`ErrNoTerminal`, `ErrEmptyPassword`, `ErrInvalidUsername`) to structured CLI summaries.
+
+### Fixed
+
+- **ControlMaster (`-M -N`) Preflight & IPC Error Summaries (`cmd/winrm`):**
+  - Added a `wsman.Client.Identify` preflight probe bounded by `ConnectTimeout` before binding the Unix control socket in `-M -N` mode so unreachable/timed-out targets fail fast instead of leaving a zombie socket.
+  - Preserved typed CLI error summaries across ControlMaster JSON IPC replies (`controlReply.Summary`) and updated timeout diagnostics to mention checking port `5985` vs `5986`/`--https`.
+
 ## [0.4.0] - 2026-12-10
 
 ### Added
@@ -114,6 +129,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Initial publication of `github.com/otuschhoff/winrm` with pure-Go Kerberos/SPNEGO transport and diagnostics.
 
+[0.4.1]: https://github.com/otuschhoff/winrm/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/otuschhoff/winrm/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/otuschhoff/winrm/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/otuschhoff/winrm/compare/v0.1.2...v0.2.0

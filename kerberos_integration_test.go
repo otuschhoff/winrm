@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/otuschhoff/gokrb5/v8/keytab"
+	"github.com/otuschhoff/gokrb5/v9/keytab"
 )
 
 type kerberosComparisonResult struct {
@@ -495,7 +495,7 @@ func gokrb5Version() string {
 		return "unknown"
 	}
 	for _, dependency := range info.Deps {
-		if dependency.Path == "github.com/otuschhoff/gokrb5/v8" {
+		if dependency.Path == "github.com/otuschhoff/gokrb5/v9" {
 			return dependency.Version
 		}
 	}

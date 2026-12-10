@@ -11,7 +11,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/otuschhoff/gokrb5/v8/gssapi"
+	"github.com/otuschhoff/gokrb5/v9/gssapi"
 )
 
 func TestKerberosEncryptedConcurrentCommandsReuseContext(t *testing.T) {

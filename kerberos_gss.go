@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/otuschhoff/gokrb5/v8/gssapi"
+	"github.com/otuschhoff/gokrb5/v9/gssapi"
 )
 
 // RFC 4121 section 4.2.6.2 defines a fixed 16-byte Wrap token header.

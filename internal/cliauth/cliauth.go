@@ -7,7 +7,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/otuschhoff/gokrb5/v8/config"
+	"github.com/otuschhoff/gokrb5/v9/config"
 
 	"github.com/otuschhoff/winrm"
 )

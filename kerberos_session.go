@@ -15,13 +15,13 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/otuschhoff/gokrb5/v8/client"
-	"github.com/otuschhoff/gokrb5/v8/config"
-	"github.com/otuschhoff/gokrb5/v8/credentials"
-	"github.com/otuschhoff/gokrb5/v8/gssapi"
-	"github.com/otuschhoff/gokrb5/v8/iana/etypeID"
-	"github.com/otuschhoff/gokrb5/v8/keytab"
-	"github.com/otuschhoff/gokrb5/v8/spnego"
+	"github.com/otuschhoff/gokrb5/v9/client"
+	"github.com/otuschhoff/gokrb5/v9/config"
+	"github.com/otuschhoff/gokrb5/v9/credentials"
+	"github.com/otuschhoff/gokrb5/v9/gssapi"
+	"github.com/otuschhoff/gokrb5/v9/iana/etypeid"
+	"github.com/otuschhoff/gokrb5/v9/keytab"
+	"github.com/otuschhoff/gokrb5/v9/spnego"
 )
 
 const (
@@ -152,8 +152,12 @@ func newKerberosCredentialClient(owner *ClientKerberos) (*client.Client, error) 
 	if owner.KrbKeytab != "" {
 		return newKerberosClientFromKeytab(owner, cfg)
 	}
-	return client.NewWithPassword(owner.Username, owner.Realm, owner.Password, cfg,
-		client.DisablePAReqEncPARep(true), client.AssumePreAuthentication(true)), nil
+	krbClient, err := client.NewWithPassword(owner.Username, owner.Realm, owner.Password, cfg,
+		client.DisablePAReqEncPARep(true), client.AssumePreAuthentication(true))
+	if err != nil {
+		return nil, fmt.Errorf("create Kerberos client with password: %w", err)
+	}
+	return krbClient, nil
 }
 
 func newKerberosClientFromCCache(cache *credentials.CCache, cfg *config.Config, source string) (*client.Client, error) {
@@ -188,8 +192,12 @@ func newKerberosClientFromKeytab(owner *ClientKerberos, cfg *config.Config) (*cl
 	if len(kt.Entries) == 0 {
 		return nil, fmt.Errorf("keytab file %q contains no AES keys", owner.KrbKeytab)
 	}
-	return client.NewWithKeytab(owner.Username, owner.Realm, kt, cfg,
-		client.DisablePAReqEncPARep(true), client.AssumePreAuthentication(true)), nil
+	krbClient, err := client.NewWithKeytab(owner.Username, owner.Realm, kt, cfg,
+		client.DisablePAReqEncPARep(true), client.AssumePreAuthentication(true))
+	if err != nil {
+		return nil, fmt.Errorf("create Kerberos client from keytab: %w", err)
+	}
+	return krbClient, nil
 }
 
 func aesKerberosEnctypeNames() []string {
@@ -203,10 +211,10 @@ func aesKerberosEnctypeNames() []string {
 
 func aesKerberosEnctypeIDs() []int32 {
 	return []int32{
-		etypeID.AES128_CTS_HMAC_SHA1_96,
-		etypeID.AES256_CTS_HMAC_SHA1_96,
-		etypeID.AES128_CTS_HMAC_SHA256_128,
-		etypeID.AES256_CTS_HMAC_SHA384_192,
+		etypeid.AES128_CTS_HMAC_SHA1_96,
+		etypeid.AES256_CTS_HMAC_SHA1_96,
+		etypeid.AES128_CTS_HMAC_SHA256_128,
+		etypeid.AES256_CTS_HMAC_SHA384_192,
 	}
 }
 

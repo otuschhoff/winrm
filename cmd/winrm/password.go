@@ -8,7 +8,11 @@ import (
 	"os"
 	"strings"
 
+	adprompt "github.com/otuschhoff/adbind/ad/kerberos/prompt"
+	"github.com/otuschhoff/gokrb5/v9/config"
 	"golang.org/x/term"
+
+	"github.com/otuschhoff/winrm/internal/cliauth"
 )
 
 var (
@@ -80,7 +84,51 @@ func promptPassword(ctx context.Context, stdin io.ReadCloser, stderr io.Writer) 
 	}
 	_, newlineErr := fmt.Fprintln(stderr)
 	if err = errors.Join(err, newlineErr); err != nil {
+		clear(password)
 		return "", err
 	}
-	return string(password), nil
+	secret := string(password)
+	clear(password)
+	return secret, nil
+}
+
+func promptPasswordForOptions(ctx context.Context, o options, stdin io.ReadCloser, stderr io.Writer) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	input, ok := stdin.(*os.File)
+	if !ok || !term.IsTerminal(int(input.Fd())) {
+		return "", errPasswordPromptUnavailable
+	}
+	if o.auth != authKerberos {
+		return promptPassword(ctx, stdin, stderr)
+	}
+	req := buildKerberosPromptRequest(o)
+	_, secret, err := cliauth.PromptKerberosPassword(ctx, req)
+	if err != nil {
+		return "", fmt.Errorf("read Kerberos password: %w", err)
+	}
+	return secret, nil
+}
+
+func buildKerberosPromptRequest(o options) adprompt.PasswordRequest {
+	username, inlineRealm, hasAt := strings.Cut(o.user, "@")
+	realm := o.realm
+	if hasAt && inlineRealm != "" {
+		realm = inlineRealm
+	}
+	if realm == "" && o.krbConfig != "" {
+		if cfg, err := config.Load(o.krbConfig); err == nil {
+			realm = cfg.LibDefaults.DefaultRealm
+		}
+	}
+	req := adprompt.PasswordRequest{
+		Realm:                 realm,
+		DefaultUsername:       username,
+		SuppressPersistNotice: true,
+	}
+	if username != "" && realm != "" {
+		req.ExpectedPrincipal = username + "@" + strings.ToUpper(strings.TrimSpace(realm))
+	}
+	return req
 }

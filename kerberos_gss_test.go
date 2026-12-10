@@ -3,22 +3,20 @@ package winrm
 import (
 	"bytes"
 	"encoding/binary"
-	"encoding/hex"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/otuschhoff/gokrb5/v8/client"
-	"github.com/otuschhoff/gokrb5/v8/config"
-	"github.com/otuschhoff/gokrb5/v8/credentials"
-	"github.com/otuschhoff/gokrb5/v8/gssapi"
-	"github.com/otuschhoff/gokrb5/v8/iana/nametype"
-	"github.com/otuschhoff/gokrb5/v8/keytab"
-	"github.com/otuschhoff/gokrb5/v8/messages"
-	"github.com/otuschhoff/gokrb5/v8/service"
-	"github.com/otuschhoff/gokrb5/v8/spnego"
-	"github.com/otuschhoff/gokrb5/v8/test/testdata"
-	"github.com/otuschhoff/gokrb5/v8/types"
+	"github.com/otuschhoff/gokrb5/v9/client"
+	"github.com/otuschhoff/gokrb5/v9/config"
+	"github.com/otuschhoff/gokrb5/v9/credentials"
+	"github.com/otuschhoff/gokrb5/v9/gssapi"
+	"github.com/otuschhoff/gokrb5/v9/iana/nametype"
+	"github.com/otuschhoff/gokrb5/v9/keytab"
+	"github.com/otuschhoff/gokrb5/v9/messages"
+	"github.com/otuschhoff/gokrb5/v9/service"
+	"github.com/otuschhoff/gokrb5/v9/spnego"
+	"github.com/otuschhoff/gokrb5/v9/types"
 )
 
 func TestKerberosGSSAdapterBidirectional(t *testing.T) {
@@ -249,19 +247,15 @@ func TestKerberosSPNEGOMutualAuthenticationRequiresAPREP(t *testing.T) {
 
 func newSyntheticKerberosSPNEGOExchange(t *testing.T) (*spnego.SPNEGO, *spnego.SPNEGO, gssapi.ContextToken) {
 	t.Helper()
-	keytabBytes, err := hex.DecodeString(testdata.HTTP_KEYTAB)
-	if err != nil {
-		t.Fatal(err)
-	}
-	serviceKeytab := keytab.New()
-	if err := serviceKeytab.Unmarshal(keytabBytes); err != nil {
-		t.Fatal(err)
-	}
 	const realm = "TEST.GOKRB5"
 	const servicePrincipal = "HTTP/host.test.gokrb5"
+	now := time.Now().UTC()
+	serviceKeytab := keytab.New()
+	if err := serviceKeytab.AddEntry(servicePrincipal, realm, "test-service-password", now, 1, 18); err != nil {
+		t.Fatal(err)
+	}
 	clientPrincipal := types.NewPrincipalName(nametype.KRB_NT_PRINCIPAL, "phase1-user")
 	servicePrincipalName := types.NewPrincipalName(nametype.KRB_NT_PRINCIPAL, servicePrincipal)
-	now := time.Now().UTC()
 	flags := types.NewKrbFlags()
 	ticket, sessionKey, err := messages.NewTicket(
 		clientPrincipal, realm, servicePrincipalName, realm, flags, serviceKeytab,
@@ -288,12 +282,12 @@ func newSyntheticKerberosSPNEGOExchange(t *testing.T) (*spnego.SPNEGO, *spnego.S
 	options := spnego.KRB5TokenAPREQOptions{GSSAPIFlags: []int{
 		gssapi.ContextFlagMutual, gssapi.ContextFlagSequence, gssapi.ContextFlagInteg, gssapi.ContextFlagConf,
 	}}
-	initiator := spnego.SPNEGOClientWithOptions(kerberosClient, servicePrincipal, options)
+	initiator := spnego.NewInitiatorWithOptions(kerberosClient, servicePrincipal, options)
 	initial, err := initiator.InitSecContext()
 	if err != nil {
 		t.Fatal(err)
 	}
-	acceptor := spnego.SPNEGOService(serviceKeytab, service.DecodePAC(false))
+	acceptor := spnego.NewAcceptor(serviceKeytab, service.DecodePAC(false))
 	return initiator, acceptor, initial
 }
 

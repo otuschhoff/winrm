@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/otuschhoff/gokrb5/v8/config"
+	"github.com/otuschhoff/gokrb5/v9/config"
 	"github.com/spf13/cobra"
 
 	"github.com/otuschhoff/winrm"
@@ -52,7 +52,7 @@ const (
 )
 
 // version is overridable at build time via -ldflags "-X main.version=...".
-var version = "0.4.0"
+var version = "0.4.1"
 
 type options struct {
 	host, user, auth, realm, krbConfig, ccache, passwordFile string
@@ -76,6 +76,7 @@ type options struct {
 	serverAliveCountMax                                      int
 	eventMaxEvents, eventMaxElements                         int
 	https, useSSPI, batchMode, quiet, redirectNull           bool
+	userExplicit                                             bool
 	showVersion, showConfig, noCommand                       bool
 	listCommands, cmdletMode, rawOutput                      bool
 	psrpListSessions, psrpDisconnect                         bool
@@ -343,6 +344,9 @@ func validateAuthAndUser(o *options) error {
 	}
 	if err := validateKerberosCredConflicts(o); err != nil {
 		return err
+	}
+	if o.user != "" {
+		o.userExplicit = true
 	}
 	if o.ccache != "" || o.useSSPI || o.auth == authCert || o.user != "" {
 		return nil
@@ -715,8 +719,11 @@ func runDirectSession(
 	if err != nil {
 		return exitCodeGeneral, err
 	}
+	if credErr := resolveAmbientKerberosCredentials(ctx, &resolved); credErr != nil {
+		return exitCodeGeneral, withOperation("configure client", "Could not resolve Kerberos credentials. Check the -ccache path or run kinit; see Details.", credErr)
+	}
 	client, err := newClient(resolved, func() (string, error) {
-		return promptPassword(ctx, stdin, stderr)
+		return promptPasswordForOptions(ctx, resolved, stdin, stderr)
 	})
 	if err != nil {
 		return exitCodeGeneral, withOperation("configure client", "Could not configure the client. Check the authentication, credentials, and TLS or Kerberos settings in Details.", err)
@@ -724,6 +731,44 @@ func runDirectSession(
 	code, sessionErr := dispatchClientSession(ctx, client, resolved, socketPath, stdin, stdout, stderr, interrupts)
 	closeErr := withOperation("close client", "Client cleanup failed. The remote session may need administrator attention.", client.Close())
 	return code, errors.Join(sessionErr, closeErr)
+}
+
+func resolveAmbientKerberosCredentials(ctx context.Context, o *options) error {
+	if o.auth != authKerberos || o.keytab != "" || o.useSSPI || o.passwordFile != "" || os.Getenv("WINRM_PASSWORD") != "" {
+		return nil
+	}
+	if o.ccache != "" {
+		res, err := cliauth.ResolveCCachePath(o.ccache)
+		if err != nil {
+			return fmt.Errorf("resolve Kerberos ccache: %w", err)
+		}
+		if res.Path != "" {
+			o.ccache = res.Path
+		}
+		return nil
+	}
+	reqPrincipal := ""
+	if o.userExplicit {
+		reqPrincipal = o.user
+	}
+	discovered, err := cliauth.DiscoverKerberosCCache(ctx, cliauth.KerberosDiscoveryOptions{
+		Principal: reqPrincipal,
+		Realm:     o.realm,
+	})
+	if err != nil {
+		return fmt.Errorf("discover Kerberos ccache: %w", err)
+	}
+	if !discovered.Found {
+		return nil
+	}
+	o.ccache = discovered.CCachePath
+	if !o.userExplicit && discovered.Principal != "" {
+		o.user = discovered.Principal
+	}
+	if o.realm == "" && discovered.Realm != "" {
+		o.realm = discovered.Realm
+	}
+	return nil
 }
 
 func dispatchClientSession(

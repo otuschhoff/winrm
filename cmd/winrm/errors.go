@@ -15,10 +15,11 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/otuschhoff/gokrb5/v8/iana/errorcode"
-	"github.com/otuschhoff/gokrb5/v8/messages"
+	"github.com/otuschhoff/gokrb5/v9/iana/errorcode"
+	"github.com/otuschhoff/gokrb5/v9/messages"
 
 	"github.com/otuschhoff/winrm"
+	"github.com/otuschhoff/winrm/internal/cliauth"
 )
 
 var legacyKDCError = regexp.MustCompile(`KRB Error: \(([0-9]+)\) ((?:KDC_ERR|KRB_AP_ERR)_[A-Z0-9_]+)\b`)
@@ -181,10 +182,12 @@ func unwrappedErrorSummary(err error) string {
 
 func systemErrorSummary(err error) string {
 	switch {
-	case errors.Is(err, errPasswordPromptUnavailable):
+	case errors.Is(err, errPasswordPromptUnavailable), cliauth.IsPromptNoTerminal(err):
 		return "A password is required, but stdin is not an interactive terminal. Supply -password-file, WINRM_PASSWORD, or -ccache."
-	case errors.Is(err, errEmptyPassword):
+	case errors.Is(err, errEmptyPassword), cliauth.IsPromptEmptyPassword(err):
 		return "No password was entered. Enter a nonempty password or supply credentials using -password-file, WINRM_PASSWORD, or -ccache."
+	case cliauth.IsPromptInvalidUsername(err):
+		return "The entered Kerberos username is invalid. Enter a valid username or supply credentials using -l, -ccache, or -i/-keytab."
 	case errors.Is(err, context.Canceled):
 		return "The operation was canceled. The client is stopping the affected operation."
 	}
