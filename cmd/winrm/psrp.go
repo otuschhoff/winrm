@@ -234,7 +234,7 @@ func runPSRPSession(
 		return runPSRPListCommands(ctx, pool, o.command, stdout)
 	}
 	if o.command != "" {
-		return runPSRPPipeline(ctx, pool, o, o.command, stdin, stdout, stderr, interrupts)
+		return runPSRPPipeline(ctx, pool, o, o.command, stdin, stdout, stderr, nil)
 	}
 	return runPSRPInteractive(ctx, pool, o, stdin, stdout, stderr, interrupts)
 }
@@ -305,17 +305,17 @@ func runPSRPPipeline(
 	defer plCancel()
 
 	if interrupts != nil {
-		interrupts.mu.Lock()
-		prev := interrupts.handle
-		interrupts.handle = plCancel
-		interrupts.mu.Unlock()
-		defer interrupts.set(prev)
+		defer interrupts.push(plCancel)()
 	}
 
 	pl := pool.NewPipeline(buildPSRPCommands(o, script)...).SetHandlers(psrpStreamHandlers(stdout, stderr))
 	res, err := executePSRPPipeline(plCtx, pl, o, stdin)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
+			if ctx.Err() != nil {
+				return exitCodeInterrupt, ctx.Err()
+			}
+			_, _ = io.WriteString(stderr, "^C\n")
 			return exitCodeInterrupt, nil
 		}
 		return exitCodeGeneral, withOperation("run PSRP pipeline", "The remote PowerShell pipeline failed. See Details for the error record.", err)
@@ -404,97 +404,24 @@ func runPSRPInteractive(
 	stdout, stderr io.Writer,
 	interrupts *interruptHandler,
 ) (int, error) {
-	sessionCtx, sessionCancel := context.WithCancel(ctx)
-	defer sessionCancel()
-
-	isTTY := interactiveInput(o, stdin)
-	if isTTY {
-		if f, ok := stdin.(*os.File); ok {
-			return runPSRPInteractiveTTY(sessionCtx, pool, o, f, stdout, stderr, interrupts)
-		}
-	}
-	reader := psrpInteractiveReader(o, stdin, isTTY, stderr, sessionCancel)
 	prompt := formatPSRPPrompt(o)
-	scanner := bufio.NewScanner(reader)
-	lastCode := 0
-	for {
-		line, ok := readNextPSRPLine(scanner, stdout, prompt, isTTY)
-		if !ok || sessionCtx.Err() != nil {
-			break
-		}
-		if line == "" {
-			continue
-		}
-		if strings.EqualFold(line, "exit") {
-			break
-		}
-		code, err := runPSRPPipeline(sessionCtx, pool, o, line, nil, stdout, stderr, interrupts)
-		lastCode = code
-		if err != nil {
-			_, _ = fmt.Fprintln(stderr, err.Error())
-		}
-	}
-	if err := scanner.Err(); err != nil && sessionCtx.Err() == nil {
-		return exitCodeGeneral, withOperation("read PSRP stdin", "Could not read local stdin.", err)
-	}
-	return lastCode, nil
+	return runInteractiveREPL(ctx, stdin, stdout, stderr, replConfig{
+		name:   "PSRP",
+		opts:   o,
+		prompt: func() string { return prompt },
+		isExit: func(line string) bool { return strings.EqualFold(line, "exit") },
+		setupTerminal: func(termCtx context.Context, t *term.Terminal) {
+			t.AutoCompleteCallback = makePSRPTabCompleter(termCtx, pool, t)
+		},
+		execLine: func(execCtx context.Context, line string) (int, error) {
+			return runPSRPPipeline(execCtx, pool, o, line, nil, stdout, stderr, interrupts)
+		},
+	})
 }
 
 type termReadWriter struct {
 	io.Reader
 	io.Writer
-}
-
-func runPSRPInteractiveTTY(
-	ctx context.Context,
-	pool *psrp.RunspacePool,
-	o options,
-	ttyFile *os.File,
-	stdout, stderr io.Writer,
-	interrupts *interruptHandler,
-) (int, error) {
-	fd := int(ttyFile.Fd())
-	t := term.NewTerminal(termReadWriter{Reader: ttyFile, Writer: stdout}, formatPSRPPrompt(o))
-	t.AutoCompleteCallback = makePSRPTabCompleter(ctx, pool, t)
-	lastCode := 0
-	for ctx.Err() == nil {
-		line, done, err := readRawTerminalLine(fd, t)
-		if done {
-			break
-		}
-		if err != nil {
-			return exitCodeGeneral, withOperation("read PSRP terminal", "Could not read from the interactive terminal.", err)
-		}
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			continue
-		}
-		if strings.EqualFold(trimmed, "exit") {
-			break
-		}
-		code, runErr := runPSRPPipeline(ctx, pool, o, trimmed, nil, stdout, stderr, interrupts)
-		lastCode = code
-		if runErr != nil {
-			_, _ = fmt.Fprintln(stderr, runErr.Error())
-		}
-	}
-	return lastCode, nil
-}
-
-func readRawTerminalLine(fd int, t *term.Terminal) (string, bool, error) {
-	oldState, err := term.MakeRaw(fd)
-	if err != nil {
-		return "", false, fmt.Errorf("enter raw terminal mode: %w", err)
-	}
-	line, readErr := t.ReadLine()
-	_ = term.Restore(fd, oldState)
-	if errors.Is(readErr, io.EOF) {
-		return "", true, nil
-	}
-	if readErr != nil {
-		return "", false, fmt.Errorf("read terminal line: %w", readErr)
-	}
-	return line, false, nil
 }
 
 func makePSRPTabCompleter(ctx context.Context, pool *psrp.RunspacePool, out io.Writer) func(line string, pos int, key rune) (string, int, bool) {

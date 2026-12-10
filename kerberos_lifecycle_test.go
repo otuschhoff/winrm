@@ -10,11 +10,12 @@ import (
 	"testing"
 
 	"github.com/otuschhoff/gokrb5/v9/gssapi"
+	"github.com/otuschhoff/gokrb5/v9/spnego"
 )
 
 func TestKerberosEncryptedShellLifecycle(t *testing.T) {
-	initiator, acceptor := newTestKerberosGSSPair(t, 18, []byte("0123456789abcdef0123456789abcdef"), true)
-	framer, err := newKerberosMessageFramer(DefaultParameters.EnvelopeSize)
+	initiator, acceptor := newTestSecurityContextPair(t, 18, []byte("0123456789abcdef0123456789abcdef"), true)
+	framer, err := spnego.NewSessionMessageFramer(acceptor, soapXMLContentType, DefaultParameters.EnvelopeSize)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,6 +33,12 @@ func TestKerberosEncryptedShellLifecycle(t *testing.T) {
 					t.Errorf("bootstrap body = %q, %v", body, readErr)
 				}
 			}
+			writer.Header().Set(spnego.HTTPHeaderAuthResponse, "Negotiate")
+			writer.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if requestCount == 2 {
+			writer.Header().Set(spnego.HTTPHeaderAuthResponse, fixtureSPNEGOResponseHeader(t, spnego.NegStateAcceptCompleted, []byte("ap-rep")))
 			writer.WriteHeader(http.StatusOK)
 			return
 		}
@@ -41,7 +48,7 @@ func TestKerberosEncryptedShellLifecycle(t *testing.T) {
 			writer.WriteHeader(http.StatusInternalServerError)
 			return
 		}
-		plaintext, openErr := framer.open(request.Header.Get("Content-Type"), body, acceptor)
+		plaintext, openErr := framer.Open(request.Header.Get("Content-Type"), body)
 		if openErr != nil {
 			t.Error(openErr)
 			writer.WriteHeader(http.StatusBadRequest)
@@ -49,7 +56,7 @@ func TestKerberosEncryptedShellLifecycle(t *testing.T) {
 		}
 		action, response := encryptedLifecycleResponse(string(plaintext))
 		actions = append(actions, action)
-		contentType, responseBody, sealErr := framer.seal([]byte(response), acceptor)
+		contentType, responseBody, sealErr := framer.Seal([]byte(response))
 		if sealErr != nil {
 			t.Error(sealErr)
 			writer.WriteHeader(http.StatusInternalServerError)
@@ -64,9 +71,9 @@ func TestKerberosEncryptedShellLifecycle(t *testing.T) {
 		state: kerberosSessionCredentialsReady, endpoint: server.URL, spn: "HTTP/host.example.test",
 		requireEncryption: true, httpClient: server.Client(),
 	}
-	session.newNegotiator = func(client *http.Client) kerberosNegotiator {
-		return &fixtureKerberosNegotiator{client: client, rounds: 1, context: initiator.context.(gssapi.Context)}
-	}
+	session.bootstrap = newFixtureSessionBootstrap(session, func() gssapi.ContextMechanism {
+		return &fixtureContextMechanism{context: initiator}
+	})
 	transport := &ClientKerberos{session: session}
 	client := &Client{Parameters: *DefaultParameters, url: server.URL, http: transport}
 	stdout, stderr, exitCode, err := client.RunCmdWithContext(context.Background(), "hostname")

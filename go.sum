@@ -3,12 +3,10 @@ github.com/alexbrainman/sspi v0.0.0-20250919150558-7d374ff0d59e/go.mod h1:cEWa1L
 github.com/cpuguy83/go-md2man/v2 v2.0.6/go.mod h1:oOW0eioCTA6cOiMLiUPZOpcVxMig6NIQQ7OS05n1F4g=
 github.com/inconshreveable/mousetrap v1.1.0 h1:wN+x4NVGpMsO7ErUn/mUI3vEoE6Jt13X2s0bqwp9tc8=
 github.com/inconshreveable/mousetrap v1.1.0/go.mod h1:vpF70FUmC8bwa3OWnCshd2FqLfsEA9PFc4w1p2J65bw=
-github.com/jcmturner/gofork v1.7.6 h1:QH0l3hzAU1tfT3rZCnW5zXl+orbkNMMRGJfdJjHVETg=
-github.com/jcmturner/gofork v1.7.6/go.mod h1:1622LH6i/EZqLloHfE7IeZ0uEJwMSUyQ/nDd82IeqRo=
 github.com/otuschhoff/adbind/ad v0.22.1 h1:4O+vztnYrsEKaITTm0cP6WRQ/FBCXb6YUrfFARXD6hQ=
 github.com/otuschhoff/adbind/ad v0.22.1/go.mod h1:a/Ewm5Z6yyyANyAjz9judJ2vzfAOx2Tkn8ZUFb/kTBo=
-github.com/otuschhoff/gokrb5/v9 v9.1.2 h1:BXWxE90psGkR5hg4dzHV7BJNCFtftVFgvYs1vgZmsng=
-github.com/otuschhoff/gokrb5/v9 v9.1.2/go.mod h1:907CU5AhLK8Stpwj55G7fKdLugXmTrUBdbQIVhwqUN0=
+github.com/otuschhoff/gokrb5/v9 v9.2.0 h1:2u+44uhCKje3gIeSI+qNo6xyoCIvTE0T3vm1DDoE/Ss=
+github.com/otuschhoff/gokrb5/v9 v9.2.0/go.mod h1:qSIB7rYimBYlMe4rZK/w4nwvH9VzvL+3ynlHlZnJDHA=
 github.com/russross/blackfriday/v2 v2.1.0/go.mod h1:+Rmxgy9KzJVeS9/2gXHxylqXiyQDYRxCVz55jmeOWTM=
 github.com/spf13/cobra v1.10.2 h1:DMTTonx5m65Ic0GOoRY2c16WCbHxOOw6xxezuLaBpcU=
 github.com/spf13/cobra v1.10.2/go.mod h1:7C1pvHqHw5A4vrJfjNwvOdzYu0Gml16OCs2GRiTUUS4=

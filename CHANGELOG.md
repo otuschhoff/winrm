@@ -5,6 +5,29 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.2] - 2026-12-10
+
+### Changed
+
+- **Migrate All Kerberos/GSSAPI/SPNEGO/SSPI Internals to `gokrb5/v9 v9.2.0`:**
+  - Upgraded `github.com/otuschhoff/gokrb5/v9` from `v9.1.2` to `v9.2.0` and moved `github.com/alexbrainman/sspi` to an indirect dependency.
+  - Replaced custom RFC 4121 RRC rotation/split wrap (`kerberos_gss.go`), `application/HTTP-SPNEGO-session-encrypted` framing (`kerberos_message.go`), Windows SSPI Kerberos transport (`kerberos_sspi_windows.go`, `kerberos_sspi_other.go`), manual AES-only config/ccache/keytab filtering, and custom connection-bound SPNEGO bootstrap machinery in `kerberos_session.go` with `gokrb5/v9`'s `gssapi.SplitMessageProtector`, `spnego.SessionMessageFramer`, `spnego.BootstrapKerberosHTTPSession`, `spnego.BootstrapHTTPSession`, `gssapi/sspi.NewKerberosMechanism`, `config.WithAESOnly`, and `client.RequireAESOnly`.
+  - Migrated ambient/explicit Kerberos FILE ccache discovery and TGT validation in `internal/cliauth/kerberos.go` to `gokrb5/v9/credentials` (`ResolveDefaultCCache` and `InspectCCache`).
+  - Cached `spnego.SessionMessageFramer` per envelope size on `kerberosSession` and eliminated redundant `string`/`[]byte` copies on encrypted SOAP round trips and ControlMaster IPC chunk streaming.
+  - Deduplicated interactive REPL loops (`pssh`, `cimsh`) and ControlMaster exec handlers, hardened ControlMaster socket cleanup against symlinks (`os.Lstat`), and cleaned up magic constants and linter findings across `winrm`, `cmd/winrm`, `psrp`, `wsman`, and `internal/cliauth`.
+
+### Fixed
+
+- **`Ctrl+C` (`SIGINT`) and `SIGTERM` Handling Across `winrm` and All Variants (`cmd/winrm`):**
+  - Trapped `SIGTERM` (Unix) alongside `os.Interrupt`, dispatching `SIGINT` asynchronously with an in-flight guard on `forwardInterrupt` and guaranteed raw-terminal restoration (`term.Restore`) on `SIGTERM`.
+  - Distinguished `Ctrl+C` (`0x03`, clears line and re-prompts) from `Ctrl+D` (`0x04`/EOF, exits) in raw-mode `term.Terminal` prompts for both `pssh` and `cimsh`, and switched interactive `cimsh` TTY input to raw-mode `term.Terminal` so `Ctrl+C` never hangs on stdin.
+  - Fixed one-shot `pssh`, `cimsh`, `winev`, and `pscp` to propagate root cancellation and exit cleanly with POSIX status `130` (`SIGINT`) after remote cleanup/unsubscribe.
+  - Wired per-session `interruptHandler` dispatch into `ControlMaster` `handlePSRPExec` and `handleCIMExec` so forwarded `Ctrl+C` interrupts only the active pipeline/query rather than terminating the interactive session.
+
+### Removed
+
+- Retired `kerberos_gss.go`, `kerberos_gss_test.go`, `kerberos_message.go`, `kerberos_message_test.go`, `kerberos_sspi_windows.go`, and `kerberos_sspi_other.go` (now provided and tested upstream in `gokrb5/v9`).
+
 ## [0.4.1] - 2026-12-10
 
 ### Changed
@@ -129,6 +152,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Initial publication of `github.com/otuschhoff/winrm` with pure-Go Kerberos/SPNEGO transport and diagnostics.
 
+[0.4.2]: https://github.com/otuschhoff/winrm/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/otuschhoff/winrm/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/otuschhoff/winrm/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/otuschhoff/winrm/compare/v0.2.0...v0.3.0

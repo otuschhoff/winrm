@@ -3,12 +3,49 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
+	"os"
 	"strings"
 	"testing"
 
 	adprompt "github.com/otuschhoff/adbind/ad/kerberos/prompt"
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
+
+func parseOptions(args []string, stderr io.Writer) (options, error) {
+	prog := "winrm"
+	if len(os.Args) > 0 {
+		prog = os.Args[0]
+	}
+	return parseOptionsForProgram(prog, args, stderr)
+}
+
+func parseOptionsForProgram(progName string, args []string, stderr io.Writer) (options, error) {
+	o := defaultOptions()
+	b := &flagBindings{explicitKeys: make(map[string]bool)}
+	defaultShell := defaultShellForProgram(progName)
+	var parsed options
+	cmd := newRootCommand(progName, &o, b, func(c *cobra.Command, positional []string) error {
+		var err error
+		parsed, err = resolveCommandOptions(c.Flags(), positional, o, b, defaultShell)
+		return err
+	})
+	cmd.SetOut(stderr)
+	cmd.SetErr(stderr)
+	cmd.SetArgs(normalizeLegacyFlags(args, cmd.Flags()))
+	if err := cmd.Execute(); err != nil {
+		return o, fmt.Errorf("parse flags: %w", err)
+	}
+	if b.helpShown {
+		if b.helpWriteErr != nil {
+			return o, withOperation("write help", "Could not display help. Check the stderr output destination.", b.helpWriteErr)
+		}
+		return o, pflag.ErrHelp
+	}
+	return parsed, nil
+}
 
 func TestCobraLongFlagsAndMixedSyntax(t *testing.T) {
 	o, err := parseOptions([]string{

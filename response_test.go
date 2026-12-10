@@ -208,6 +208,17 @@ func TestOutputResponseFaultClassification(t *testing.T) {
 	if errors.Is(err, ErrOperationTimeout) {
 		t.Fatal("non-timeout fault matched ErrOperationTimeout")
 	}
+
+	// WS-Addressing fault and headerless SOAP Fault (e.g. Identify rejection).
+	for _, raw := range []string{
+		`<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:a="http://schemas.xmlsoap.org/ws/2004/08/addressing" xmlns:f="http://schemas.microsoft.com/wbem/wsman/1/wsmanfault"><s:Header><a:Action>http://schemas.xmlsoap.org/ws/2004/08/addressing/fault</a:Action></s:Header><s:Body><s:Fault><s:Code><s:Value>s:Sender</s:Value><s:Subcode><s:Value>a:DestinationUnreachable</s:Value></s:Subcode></s:Code><s:Reason><s:Text xml:lang="en-US">Missing SOAP Header</s:Text></s:Reason><s:Detail><f:WSManFault Code="2150858770"/></s:Detail></s:Fault></s:Body></s:Envelope>`,
+		`<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><s:Fault><s:Code><s:Value>s:Sender</s:Value></s:Code><s:Reason><s:Text xml:lang="en-US">Malformed envelope</s:Text></s:Reason></s:Fault></s:Body></s:Envelope>`,
+	} {
+		parsed, faultErr := parseSOAPFaultResponse(raw)
+		if faultErr != nil || parsed == nil || parsed.Code != "s:Sender" || parsed.Reason == "" {
+			t.Fatalf("parseSOAPFaultResponse failed: fault=%+v err=%v", parsed, faultErr)
+		}
+	}
 }
 
 func TestOutputResponseValidatesCommandIdentityAndStream(t *testing.T) {

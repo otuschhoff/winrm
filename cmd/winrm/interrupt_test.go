@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/term"
 )
 
 func TestInterruptHandlerSwitches(t *testing.T) {
@@ -77,5 +79,106 @@ func TestTerminalStreamCanCloseWhileReadBlocks(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("session read remained blocked on terminal input")
+	}
+}
+
+func TestInterruptHandlerPushRestoresAndHandlesNil(t *testing.T) {
+	var nilHandler *interruptHandler
+	nilHandler.push(func() {})()
+	nilHandler.dispatch()
+
+	var order []string
+	h := &interruptHandler{handle: func() { order = append(order, "root") }}
+	restore1 := h.push(func() { order = append(order, "op1") })
+	h.dispatch()
+	restore2 := h.push(func() { order = append(order, "op2") })
+	h.dispatch()
+	restore2()
+	h.dispatch()
+	restore1()
+	h.dispatch()
+
+	got := strings.Join(order, ",")
+	if got != "op1,op2,op1,root" {
+		t.Fatalf("dispatch order = %q, want %q", got, "op1,op2,op1,root")
+	}
+}
+
+func TestCtrlCTrackingReaderDistinguishesCtrlCFromEOF(t *testing.T) {
+	var out bytes.Buffer
+	tracker := &ctrlCTrackingReader{r: bytes.NewReader([]byte("partial\x03"))}
+	terminal := term.NewTerminal(termReadWriter{Reader: tracker, Writer: &out}, "PS> ")
+	_, err := terminal.ReadLine()
+	if !errors.Is(err, io.EOF) {
+		t.Fatalf("ReadLine err = %v, want io.EOF", err)
+	}
+	if !tracker.consumeCtrlC() {
+		t.Fatal("expected consumeCtrlC() to be true after 0x03")
+	}
+	if tracker.consumeCtrlC() {
+		t.Fatal("expected second consumeCtrlC() to be false")
+	}
+
+	// Real Ctrl+D (0x04) on empty line must NOT be treated as Ctrl+C.
+	eofTracker := &ctrlCTrackingReader{r: bytes.NewReader([]byte{0x04})}
+	eofTerm := term.NewTerminal(termReadWriter{Reader: eofTracker, Writer: &out}, "PS> ")
+	_, err = eofTerm.ReadLine()
+	if !errors.Is(err, io.EOF) {
+		t.Fatalf("EOF ReadLine err = %v, want io.EOF", err)
+	}
+	if eofTracker.consumeCtrlC() {
+		t.Fatal("Ctrl+D was misclassified as Ctrl+C")
+	}
+}
+
+func TestForwardInterruptSkipsCanceledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	called := false
+	var stderr bytes.Buffer
+	forwardInterrupt(ctx, func(context.Context) error {
+		called = true
+		return nil
+	}, &stderr)()
+	if called {
+		t.Fatal("forwardInterrupt invoked callback on already-canceled context")
+	}
+}
+
+func TestForwardInterruptSuppressesOverlappingCalls(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	calls := 0
+	var stderr bytes.Buffer
+	handler := forwardInterrupt(ctx, func(context.Context) error {
+		calls++
+		close(started)
+		<-release
+		return nil
+	}, &stderr)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		handler()
+	}()
+	<-started
+	handler() // suppressed while first interrupt is in flight
+	close(release)
+	<-done
+	if calls != 1 {
+		t.Fatalf("overlapping calls = %d, want 1", calls)
+	}
+}
+
+func TestReportResultExits130OnRootCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var stderr bytes.Buffer
+	code := reportResult(ctx, exitCodeInterrupt, ctx.Err(), &stderr)
+	if code != exitCodeInterrupt {
+		t.Fatalf("reportResult code = %d, want %d", code, exitCodeInterrupt)
 	}
 }

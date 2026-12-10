@@ -1,6 +1,7 @@
 package cliauth
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -50,7 +51,7 @@ func newLiveTargetFromEnv() (*LiveTarget, error) {
 	host := strings.TrimSpace(os.Getenv("WINRM_HOST"))
 	user := strings.TrimSpace(os.Getenv("WINRM_USER"))
 	if host == "" || user == "" {
-		return nil, fmt.Errorf("WINRM_HOST and WINRM_USER are required when WINRM_LIVE_INTEGRATION=1")
+		return nil, errors.New("WINRM_HOST and WINRM_USER are required when WINRM_LIVE_INTEGRATION=1")
 	}
 
 	https, port, err := parseLivePortAndHTTPS()
@@ -122,12 +123,12 @@ func buildLiveTransportDecorator(host, user, password string, https bool) (func(
 		}), nil
 	case "basic":
 		if !https {
-			return nil, fmt.Errorf("WINRM_AUTH=basic requires WINRM_HTTPS=1")
+			return nil, errors.New("WINRM_AUTH=basic requires WINRM_HTTPS=1")
 		}
 		return nil, nil
 	case "cert":
 		if !https {
-			return nil, fmt.Errorf("WINRM_AUTH=cert requires WINRM_HTTPS=1")
+			return nil, errors.New("WINRM_AUTH=cert requires WINRM_HTTPS=1")
 		}
 		return func() winrm.Transporter { return &winrm.ClientAuthRequest{} }, nil
 	default:

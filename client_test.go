@@ -41,12 +41,18 @@ func (r *Requester) Post(client *Client, request *soap.SoapMessage) (string, err
 }
 
 func (r *Requester) Transport(endpoint *Endpoint) error {
+	var dialContext func(ctx context.Context, network, addr string) (net.Conn, error)
+	if r.dial != nil {
+		dialContext = func(_ context.Context, network, addr string) (net.Conn, error) {
+			return r.dial(network, addr)
+		}
+	}
 	transport := &http.Transport{
 		TLSClientConfig: &tls.Config{
-			InsecureSkipVerify: endpoint.Insecure,
+			InsecureSkipVerify: endpoint.Insecure, //nolint:gosec // Test helper mirrors endpoint.Insecure.
 		},
 		ResponseHeaderTimeout: endpoint.Timeout,
-		Dial:                  r.dial,
+		DialContext:           dialContext,
 	}
 
 	if len(endpoint.CACert) > 0 {

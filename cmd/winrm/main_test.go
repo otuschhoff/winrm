@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +15,16 @@ import (
 
 	"github.com/otuschhoff/winrm"
 )
+
+func run(ctx context.Context, args []string, stdin io.ReadCloser, stdout, stderr io.Writer) (int, error) {
+	return runWithResolver(ctx, args, stdin, stdout, stderr, net.DefaultResolver.LookupAddr)
+}
+
+func runWithResolver(ctx context.Context, args []string, stdin io.ReadCloser, stdout, stderr io.Writer,
+	lookupAddr func(context.Context, string) ([]string, error),
+) (int, error) {
+	return runSession(ctx, args, stdin, stdout, stderr, lookupAddr, nil)
+}
 
 func TestParseOptions(t *testing.T) {
 	tests := []struct {

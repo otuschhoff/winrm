@@ -339,7 +339,7 @@ func buildCreationFragments(poolID GUID, frag *Fragmenter, minRS, maxRS int) ([]
 	capPayload, err := MarshalCLIXML(&PSObject{
 		Extended: map[string]any{
 			"protocolversion":      PSVersion("2.3"),
-			"PSVersion":            PSVersion("5.1"),
+			"PSVersion":            PSVersion("2.0"),
 			"SerializationVersion": PSVersion("1.1.0.1"),
 		},
 	})
@@ -353,15 +353,22 @@ func buildCreationFragments(poolID GUID, frag *Fragmenter, minRS, maxRS int) ([]
 			"PSThreadOptions": &PSObject{
 				TypeNames: []string{"System.Management.Automation.Runspaces.PSThreadOptions", "System.Enum", "System.ValueType", "System.Object"},
 				ToString:  "Default",
-				Extended:  map[string]any{"value__": int32(0)},
+				Value:     int32(0),
 			},
 			"ApartmentState": &PSObject{
 				TypeNames: []string{"System.Threading.ApartmentState", "System.Enum", "System.ValueType", "System.Object"},
 				ToString:  "Unknown",
-				Extended:  map[string]any{"value__": int32(2)},
+				Value:     apartmentStateUnknown,
 			},
-			"HostInfo":             buildDefaultHostInfo(),
-			"ApplicationArguments": map[string]any{},
+			"HostInfo": buildDefaultHostInfo(),
+			"ApplicationArguments": &PSObject{
+				TypeNames: []string{
+					"System.Management.Automation.PSPrimitiveDictionary",
+					"System.Collections.Hashtable",
+					"System.Object",
+				},
+				Dictionary: map[string]any{},
+			},
 		},
 	})
 	if err != nil {
@@ -391,12 +398,10 @@ func buildCreationFragments(poolID GUID, frag *Fragmenter, minRS, maxRS int) ([]
 func buildDefaultHostInfo() *PSObject {
 	return &PSObject{
 		Extended: map[string]any{
-			"_isHostNull":                  true,
-			"_isHostUINull":                true,
-			"_isHostRawUINull":             true,
-			"_useRunspaceHost":             false,
-			"_hostDefaultData":             nil,
-			"_isHostSupportsInteractiveUI": false,
+			"_isHostNull":      true,
+			"_isHostUINull":    true,
+			"_isHostRawUINull": true,
+			"_useRunspaceHost": false,
 		},
 	}
 }

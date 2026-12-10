@@ -12,24 +12,32 @@ import (
 	"testing"
 
 	"github.com/otuschhoff/gokrb5/v9/gssapi"
+	"github.com/otuschhoff/gokrb5/v9/spnego"
 )
 
 func TestKerberosEncryptedConcurrentCommandsReuseContext(t *testing.T) {
-	initiator, acceptor := newTestKerberosGSSPair(t, 18, []byte("0123456789abcdef0123456789abcdef"), true)
-	framer, err := newKerberosMessageFramer(DefaultParameters.EnvelopeSize)
+	initiator, acceptor := newTestSecurityContextPair(t, 18, []byte("0123456789abcdef0123456789abcdef"), true)
+	framer, err := spnego.NewSessionMessageFramer(acceptor, soapXMLContentType, DefaultParameters.EnvelopeSize)
 	if err != nil {
 		t.Fatal(err)
 	}
 	const commandCount = 8
 	var mu sync.Mutex
-	bootstrapCount := 0
+	bootstrapStage := 0
 	receiveCount := 0
 	actions := map[string]int{}
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
-		if bootstrapCount == 0 {
-			bootstrapCount++
+		if bootstrapStage == 0 {
+			bootstrapStage++
+			writer.Header().Set(spnego.HTTPHeaderAuthResponse, "Negotiate")
+			writer.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if bootstrapStage == 1 {
+			bootstrapStage++
+			writer.Header().Set(spnego.HTTPHeaderAuthResponse, fixtureSPNEGOResponseHeader(t, spnego.NegStateAcceptCompleted, []byte("ap-rep")))
 			writer.WriteHeader(http.StatusOK)
 			return
 		}
@@ -39,7 +47,7 @@ func TestKerberosEncryptedConcurrentCommandsReuseContext(t *testing.T) {
 			writer.WriteHeader(http.StatusInternalServerError)
 			return
 		}
-		plaintext, openErr := framer.open(request.Header.Get("Content-Type"), body, acceptor)
+		plaintext, openErr := framer.Open(request.Header.Get("Content-Type"), body)
 		if openErr != nil {
 			t.Error(openErr)
 			writer.WriteHeader(http.StatusBadRequest)
@@ -57,7 +65,7 @@ func TestKerberosEncryptedConcurrentCommandsReuseContext(t *testing.T) {
 			receiveCount++
 			response = kerberosPhase4Receive(fmt.Appendf(nil, "result-%d", receiveCount), nil, true, 0)
 		}
-		contentType, responseBody, sealErr := framer.seal([]byte(response), acceptor)
+		contentType, responseBody, sealErr := framer.Seal([]byte(response))
 		if sealErr != nil {
 			t.Error(sealErr)
 			writer.WriteHeader(http.StatusInternalServerError)
@@ -72,9 +80,9 @@ func TestKerberosEncryptedConcurrentCommandsReuseContext(t *testing.T) {
 		state: kerberosSessionCredentialsReady, endpoint: server.URL, spn: "HTTP/host.example.test",
 		requireEncryption: true, httpClient: server.Client(),
 	}
-	session.newNegotiator = func(client *http.Client) kerberosNegotiator {
-		return &fixtureKerberosNegotiator{client: client, rounds: 1, context: initiator.context.(gssapi.Context)}
-	}
+	session.bootstrap = newFixtureSessionBootstrap(session, func() gssapi.ContextMechanism {
+		return &fixtureContextMechanism{context: initiator}
+	})
 	client := &Client{Parameters: *DefaultParameters, url: server.URL, http: &ClientKerberos{session: session}}
 
 	results := make(chan string, commandCount)
@@ -110,14 +118,14 @@ func TestKerberosEncryptedConcurrentCommandsReuseContext(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if bootstrapCount != 1 || actions["create"] != commandCount || actions["command"] != commandCount || actions["receive"] != commandCount {
-		t.Fatalf("bootstrap/actions = %d/%#v", bootstrapCount, actions)
+	if bootstrapStage != 2 || actions["create"] != commandCount || actions["command"] != commandCount || actions["receive"] != commandCount {
+		t.Fatalf("bootstrap/actions = %d/%#v", bootstrapStage, actions)
 	}
 }
 
 func TestKerberosEncryptedSequentialCommandParity(t *testing.T) {
-	initiator, acceptor := newTestKerberosGSSPair(t, 18, []byte("0123456789abcdef0123456789abcdef"), true)
-	framer, err := newKerberosMessageFramer(DefaultParameters.EnvelopeSize)
+	initiator, acceptor := newTestSecurityContextPair(t, 18, []byte("0123456789abcdef0123456789abcdef"), true)
+	framer, err := spnego.NewSessionMessageFramer(acceptor, soapXMLContentType, DefaultParameters.EnvelopeSize)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +135,7 @@ func TestKerberosEncryptedSequentialCommandParity(t *testing.T) {
 	const stdinValue = "stdin 日本語 €"
 
 	var mu sync.Mutex
-	bootstrapCount := 0
+	bootstrapStage := 0
 	commandIndex := -1
 	receiveCounts := map[int]int{}
 	stdinData := ""
@@ -137,8 +145,15 @@ func TestKerberosEncryptedSequentialCommandParity(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
-		if bootstrapCount == 0 {
-			bootstrapCount++
+		if bootstrapStage == 0 {
+			bootstrapStage++
+			writer.Header().Set(spnego.HTTPHeaderAuthResponse, "Negotiate")
+			writer.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if bootstrapStage == 1 {
+			bootstrapStage++
+			writer.Header().Set(spnego.HTTPHeaderAuthResponse, fixtureSPNEGOResponseHeader(t, spnego.NegStateAcceptCompleted, []byte("ap-rep")))
 			writer.WriteHeader(http.StatusOK)
 			return
 		}
@@ -148,7 +163,7 @@ func TestKerberosEncryptedSequentialCommandParity(t *testing.T) {
 			writer.WriteHeader(http.StatusInternalServerError)
 			return
 		}
-		plaintext, openErr := framer.open(request.Header.Get("Content-Type"), body, acceptor)
+		plaintext, openErr := framer.Open(request.Header.Get("Content-Type"), body)
 		if openErr != nil {
 			t.Error(openErr)
 			writer.WriteHeader(http.StatusBadRequest)
@@ -191,7 +206,7 @@ func TestKerberosEncryptedSequentialCommandParity(t *testing.T) {
 				t.Errorf("unexpected command index %d", commandIndex)
 			}
 		}
-		contentType, responseBody, sealErr := framer.seal([]byte(response), acceptor)
+		contentType, responseBody, sealErr := framer.Seal([]byte(response))
 		if sealErr != nil {
 			t.Error(sealErr)
 			writer.WriteHeader(http.StatusInternalServerError)
@@ -206,9 +221,9 @@ func TestKerberosEncryptedSequentialCommandParity(t *testing.T) {
 		state: kerberosSessionCredentialsReady, endpoint: server.URL, spn: "HTTP/host.example.test",
 		requireEncryption: true, httpClient: server.Client(),
 	}
-	session.newNegotiator = func(client *http.Client) kerberosNegotiator {
-		return &fixtureKerberosNegotiator{client: client, rounds: 1, context: initiator.context.(gssapi.Context)}
-	}
+	session.bootstrap = newFixtureSessionBootstrap(session, func() gssapi.ContextMechanism {
+		return &fixtureContextMechanism{context: initiator}
+	})
 	transport := &ClientKerberos{session: session}
 	client := &Client{Parameters: *DefaultParameters, url: server.URL, http: transport}
 
@@ -230,8 +245,8 @@ func TestKerberosEncryptedSequentialCommandParity(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	if bootstrapCount != 1 {
-		t.Fatalf("bootstrap requests = %d, want 1", bootstrapCount)
+	if bootstrapStage != 2 {
+		t.Fatalf("bootstrap requests = %d, want 2", bootstrapStage)
 	}
 	if !powershellObserved {
 		t.Fatal("PowerShell command was not encoded through the encrypted command path")

@@ -84,6 +84,7 @@ type parsedOutputStream struct {
 type parsedSOAPEnvelope struct {
 	hasAction    bool
 	action       string
+	hasFault     bool
 	faultCode    string
 	faultSubcode string
 	faultReason  string
@@ -168,13 +169,24 @@ func (s *soapEnvelopeScanner) handleStart(start xml.StartElement) {
 	case soap.NS_SOAP_ENV:
 		s.handleSOAPEnvStart(start.Name.Local)
 	case soap.NS_WSMAN_FAULT:
-		if start.Name.Local == "WSManFault" && s.env.wsmanCode == "" {
+		s.handleWSManFaultStart(start)
+	case soap.NS_WIN_SHELL:
+		s.handleWinShellStart(start)
+	}
+}
+
+func (s *soapEnvelopeScanner) handleWSManFaultStart(start xml.StartElement) {
+	switch start.Name.Local {
+	case "WSManFault":
+		if s.env.wsmanCode == "" {
 			if code, ok := findXMLAttr(start.Attr, "Code"); ok {
 				s.env.wsmanCode = code
 			}
 		}
-	case soap.NS_WIN_SHELL:
-		s.handleWinShellStart(start)
+	case "ProviderFault":
+		if strings.TrimSpace(s.env.faultReason) == "" {
+			s.startCapture(captureFaultReason)
+		}
 	}
 }
 
@@ -182,6 +194,7 @@ func (s *soapEnvelopeScanner) handleSOAPEnvStart(local string) {
 	switch local {
 	case "Fault":
 		s.inFault++
+		s.env.hasFault = true
 	case "Code":
 		if s.inFault > 0 {
 			s.inFaultCode++
@@ -331,13 +344,13 @@ func parseSOAPFaultResponse(response string) (*SOAPFaultError, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse SOAP fault: %w", err)
 	}
+	if env.hasFault || (env.hasAction && env.action == faultAction) {
+		return env.faultError(), nil
+	}
 	if !env.hasAction {
 		return nil, errors.New("parse SOAP fault action: missing required element //a:Action")
 	}
-	if env.action != faultAction {
-		return nil, fmt.Errorf("response action %q is not a SOAP fault", env.action)
-	}
-	return env.faultError(), nil
+	return nil, fmt.Errorf("response action %q is not a SOAP fault", env.action)
 }
 
 func parseResponseID(response, expectedAction, idName string, extract func(*parsedSOAPEnvelope) (string, bool)) (string, error) {

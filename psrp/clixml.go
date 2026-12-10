@@ -38,6 +38,7 @@ type PSVersion string
 type PSObject struct {
 	TypeNames  []string
 	ToString   string
+	Value      any
 	Props      map[string]any
 	Extended   map[string]any
 	List       []any
@@ -220,9 +221,10 @@ func MarshalCLIXML(value any) ([]byte, error) {
 }
 
 type clixmlEncoder struct {
-	w      *bytes.Buffer
-	nextID int
-	seen   map[*PSObject]int
+	w        *bytes.Buffer
+	nextID   int
+	nextTNID int
+	seen     map[*PSObject]int
 }
 
 func (e *clixmlEncoder) encodeValue(name string, value any, depth int) error {
@@ -316,6 +318,11 @@ func (e *clixmlEncoder) encodePSObject(name string, obj *PSObject, depth int) er
 	if obj.ToString != "" {
 		e.writeTaggedText("ToString", "", EncodeCLIXMLString(obj.ToString))
 	}
+	if obj.Value != nil {
+		if err := e.encodeValue("", obj.Value, depth+1); err != nil {
+			return err
+		}
+	}
 	if err := e.encodePSObjectMembers(obj, depth+1); err != nil {
 		return err
 	}
@@ -327,8 +334,8 @@ func (e *clixmlEncoder) encodeTypeNames(typeNames []string) {
 	if len(typeNames) == 0 {
 		return
 	}
-	tnID := e.nextID
-	e.nextID++
+	tnID := e.nextTNID
+	e.nextTNID++
 	_, _ = fmt.Fprintf(e.w, `<TN RefId="%d">`, tnID)
 	for _, tn := range typeNames {
 		e.writeTaggedText("T", "", tn)
@@ -347,12 +354,12 @@ func (e *clixmlEncoder) encodePSObjectMembers(obj *PSObject, depth int) error {
 			return err
 		}
 	}
-	if len(obj.List) > 0 {
+	if obj.List != nil {
 		if err := e.encodeListBody(obj.List, depth); err != nil {
 			return err
 		}
 	}
-	if len(obj.Dictionary) > 0 {
+	if obj.Dictionary != nil {
 		if err := e.encodeDictBody(obj.Dictionary, depth); err != nil {
 			return err
 		}

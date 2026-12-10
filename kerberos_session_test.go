@@ -2,6 +2,8 @@ package winrm
 
 import (
 	"context"
+	"encoding/asn1"
+	"encoding/base64"
 	"errors"
 	"io"
 	"net"
@@ -9,16 +11,13 @@ import (
 	"net/http/httptest"
 	"net/http/httptrace"
 	"os"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/otuschhoff/gokrb5/v9/config"
 	"github.com/otuschhoff/gokrb5/v9/credentials"
 	"github.com/otuschhoff/gokrb5/v9/gssapi"
-	"github.com/otuschhoff/gokrb5/v9/keytab"
 	"github.com/otuschhoff/gokrb5/v9/spnego"
 	"github.com/otuschhoff/gokrb5/v9/types"
 )
@@ -93,62 +92,6 @@ func TestKerberosCredentialPrecedence(t *testing.T) {
 	kerberosClient.Destroy()
 }
 
-func TestEnforceAESOnlyKerberosConfig(t *testing.T) {
-	cfg := config.New()
-	cfg.LibDefaults.AllowWeakCrypto = true
-	cfg.LibDefaults.DefaultTktEnctypes = []string{"arcfour-hmac-md5"}
-	cfg.LibDefaults.DefaultTGSEnctypes = []string{"arcfour-hmac-md5"}
-	cfg.LibDefaults.PermittedEnctypes = []string{"arcfour-hmac-md5"}
-	cfg.LibDefaults.DefaultTktEnctypeIDs = []int32{23}
-	cfg.LibDefaults.DefaultTGSEnctypeIDs = []int32{23}
-	cfg.LibDefaults.PermittedEnctypeIDs = []int32{23}
-
-	enforceAESOnlyKerberosConfig(cfg)
-	if cfg.LibDefaults.AllowWeakCrypto ||
-		!slices.Equal(cfg.LibDefaults.DefaultTktEnctypes, aesKerberosEnctypeNames()) ||
-		!slices.Equal(cfg.LibDefaults.DefaultTGSEnctypes, aesKerberosEnctypeNames()) ||
-		!slices.Equal(cfg.LibDefaults.PermittedEnctypes, aesKerberosEnctypeNames()) ||
-		!slices.Equal(cfg.LibDefaults.DefaultTktEnctypeIDs, aesKerberosEnctypeIDs()) ||
-		!slices.Equal(cfg.LibDefaults.DefaultTGSEnctypeIDs, aesKerberosEnctypeIDs()) ||
-		!slices.Equal(cfg.LibDefaults.PermittedEnctypeIDs, aesKerberosEnctypeIDs()) {
-		t.Fatalf("Kerberos config was not restricted to AES: %+v", cfg.LibDefaults)
-	}
-}
-
-func TestAESOnlyKerberosCredentialKeys(t *testing.T) {
-	cache := &credentials.CCache{Credentials: []*credentials.Credential{
-		{Key: types.EncryptionKey{KeyType: 18}},
-		{Key: types.EncryptionKey{KeyType: 23}},
-	}}
-	if err := validateAESOnlyCCache(cache); err == nil || !strings.Contains(err.Error(), "non-AES") {
-		t.Fatalf("RC4 ccache validation error = %v, want non-AES rejection", err)
-	}
-	cache.Credentials = cache.Credentials[:1]
-	if err := validateAESOnlyCCache(cache); err != nil {
-		t.Fatalf("AES ccache validation: %v", err)
-	}
-	if err := cache.SetConfig("pa_type", "krbtgt/EXAMPLE.TEST@EXAMPLE.TEST", "2"); err != nil {
-		t.Fatal(err)
-	}
-	if err := validateAESOnlyCCache(cache); err != nil {
-		t.Fatalf("AES ccache with metadata validation: %v", err)
-	}
-
-	entries := []keytab.Entry{
-		{Key: types.EncryptionKey{KeyType: 17}},
-		{Key: types.EncryptionKey{KeyType: 23}},
-		{Key: types.EncryptionKey{KeyType: 20}},
-	}
-	filtered := filterAESKeytabEntries(entries)
-	keyTypes := make([]int32, len(filtered))
-	for index, entry := range filtered {
-		keyTypes[index] = entry.Key.KeyType
-	}
-	if !slices.Equal(keyTypes, []int32{17, 20}) {
-		t.Fatalf("filtered keytab enctypes = %v, want [17 20]", keyTypes)
-	}
-}
-
 func TestKerberosCredentialSourceErrors(t *testing.T) {
 	validConfigPath := t.TempDir() + "/krb5.conf"
 	configuration := "[libdefaults]\n default_realm = EXAMPLE.TEST\n[realms]\n EXAMPLE.TEST = {\n  kdc = 127.0.0.1\n }\n"
@@ -164,7 +107,7 @@ func TestKerberosCredentialSourceErrors(t *testing.T) {
 		name, configPath, ccachePath, keytabPath, want string
 	}{
 		{name: "missing config", configPath: t.TempDir() + "/missing", want: "configuration"},
-		{name: "malformed ccache", configPath: validConfigPath, ccachePath: invalidCredentialPath, want: "parse ccache"},
+		{name: "malformed ccache", configPath: validConfigPath, ccachePath: invalidCredentialPath, want: "ccache"},
 		{name: "malformed keytab", configPath: validConfigPath, keytabPath: invalidCredentialPath, want: "keytab"},
 	}
 	for _, test := range tests {
@@ -182,15 +125,15 @@ func TestKerberosCredentialSourceErrors(t *testing.T) {
 
 func TestKerberosSessionBootstrapAndReuse(t *testing.T) {
 	connection := &fixtureConnection{id: "one"}
+	completed := fixtureSPNEGOResponseHeader(t, spnego.NegStateAcceptCompleted, []byte("ap-rep"))
 	transport := &scriptedKerberosTransport{steps: []kerberosHTTPFixture{
-		{status: http.StatusUnauthorized, connection: connection},
-		{status: http.StatusUnauthorized, connection: connection},
-		{status: http.StatusOK, connection: connection},
+		{status: http.StatusUnauthorized, connection: connection, wwwAuth: "Negotiate"},
+		{status: http.StatusOK, connection: connection, wwwAuth: completed},
 	}}
 	factoryCalls := 0
-	session := newFixtureKerberosSession(transport, func(client *http.Client) kerberosNegotiator {
+	session := newFixtureKerberosSession(transport, func() gssapi.ContextMechanism {
 		factoryCalls++
-		return &fixtureKerberosNegotiator{client: client, rounds: 3, context: fixtureSecurityContext(t)}
+		return &fixtureContextMechanism{context: fixtureSecurityContext(t)}
 	})
 
 	if err := session.establishForTest(); err != nil {
@@ -199,8 +142,8 @@ func TestKerberosSessionBootstrapAndReuse(t *testing.T) {
 	if err := session.establishForTest(); err != nil {
 		t.Fatal(err)
 	}
-	if factoryCalls != 1 || transport.calls() != 3 || session.connection != connection || session.state != kerberosSessionEstablished {
-		t.Fatalf("bootstrap state = factory %d, calls %d, connection %v, state %d", factoryCalls, transport.calls(), session.connection, session.state)
+	if factoryCalls != 1 || transport.calls() != 2 || session.httpSession.Conn() != connection || session.state != kerberosSessionEstablished {
+		t.Fatalf("bootstrap state = factory %d, calls %d, connection %v, state %d", factoryCalls, transport.calls(), session.httpSession.Conn(), session.state)
 	}
 	for index, body := range transport.bodies() {
 		if body != "" {
@@ -211,12 +154,14 @@ func TestKerberosSessionBootstrapAndReuse(t *testing.T) {
 
 func TestKerberosSessionTracksRealHTTPConnection(t *testing.T) {
 	requests := 0
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		requests++
 		if requests == 1 {
+			writer.Header().Set(spnego.HTTPHeaderAuthResponse, "Negotiate")
 			writer.WriteHeader(http.StatusUnauthorized)
 			return
 		}
+		writer.Header().Set(spnego.HTTPHeaderAuthResponse, fixtureSPNEGOResponseHeader(t, spnego.NegStateAcceptCompleted, []byte("ap-rep")))
 		writer.WriteHeader(http.StatusOK)
 	}))
 	defer server.Close()
@@ -224,34 +169,54 @@ func TestKerberosSessionTracksRealHTTPConnection(t *testing.T) {
 		state: kerberosSessionCredentialsReady, endpoint: server.URL + "/wsman", spn: "HTTP/host.example.test",
 		httpClient: server.Client(),
 	}
-	session.newNegotiator = func(client *http.Client) kerberosNegotiator {
-		return &fixtureKerberosNegotiator{client: client, rounds: 2, context: fixtureSecurityContext(t)}
-	}
+	session.bootstrap = newFixtureSessionBootstrap(session, func() gssapi.ContextMechanism {
+		return &fixtureContextMechanism{context: fixtureSecurityContext(t)}
+	})
 	if err := session.establishForTest(); err != nil {
 		t.Fatal(err)
 	}
-	if session.connection == nil || requests != 2 {
-		t.Fatalf("connection/requests = %v/%d", session.connection, requests)
+	if session.httpSession.Conn() == nil || requests != 2 {
+		t.Fatalf("connection/requests = %v/%d", session.httpSession.Conn(), requests)
 	}
 }
 
 func TestKerberosSessionRejectsIncompleteAndInvalidAuthentication(t *testing.T) {
+	forbiddenConn := &fixtureConnection{id: "forbidden"}
 	tests := []struct {
 		name      string
-		status    int
+		steps     []kerberosHTTPFixture
 		context   gssapi.Context
 		negotiate error
 		want      string
 	}{
-		{name: "200 without final token", status: http.StatusOK, want: "did not complete"},
-		{name: "invalid AP-REP", status: http.StatusOK, negotiate: errors.New("invalid AP-REP"), want: "invalid AP-REP"},
-		{name: "non-200 completion", status: http.StatusUnauthorized, context: fixtureSecurityContext(t), want: "HTTP status 401"},
+		{
+			name:  "200 without mutual auth",
+			steps: []kerberosHTTPFixture{{status: http.StatusOK, connection: &fixtureConnection{id: "no-mutual"}}},
+			want:  "mutual authentication",
+		},
+		{
+			name: "invalid AP-REP",
+			steps: []kerberosHTTPFixture{
+				{status: http.StatusUnauthorized, connection: &fixtureConnection{id: "bad-aprep"}, wwwAuth: "Negotiate"},
+			},
+			negotiate: errors.New("invalid AP-REP"),
+			want:      "invalid AP-REP",
+		},
+		{
+			name: "non-200 completion",
+			steps: []kerberosHTTPFixture{
+				{status: http.StatusUnauthorized, connection: forbiddenConn, wwwAuth: "Negotiate"},
+				{status: http.StatusForbidden, connection: forbiddenConn, wwwAuth: fixtureSPNEGOResponseHeader(t, spnego.NegStateAcceptCompleted, []byte("ap-rep"))},
+			},
+			context: fixtureSecurityContext(t),
+			want:    "HTTP status 403",
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			transport := &scriptedKerberosTransport{steps: []kerberosHTTPFixture{{status: test.status, connection: &fixtureConnection{id: test.name}}}}
-			session := newFixtureKerberosSession(transport, func(client *http.Client) kerberosNegotiator {
-				return &fixtureKerberosNegotiator{client: client, rounds: 1, context: test.context, err: test.negotiate}
+			transport := &scriptedKerberosTransport{steps: test.steps}
+			session := newFixtureKerberosSession(transport, func() gssapi.ContextMechanism {
+				return &fixtureContextMechanism{context: test.context, err: test.negotiate}
 			})
 			err := session.establishForTest()
 			if err == nil || !strings.Contains(err.Error(), test.want) {
@@ -270,8 +235,8 @@ func TestKerberosSessionRejectsIncompleteAndInvalidAuthentication(t *testing.T) 
 
 func TestKerberosSessionHonorsCanceledContext(t *testing.T) {
 	transport := &cancelableKerberosTransport{started: make(chan struct{})}
-	session := newFixtureKerberosSession(transport, func(client *http.Client) kerberosNegotiator {
-		return &fixtureKerberosNegotiator{client: client, rounds: 1, context: fixtureSecurityContext(t)}
+	session := newFixtureKerberosSession(transport, func() gssapi.ContextMechanism {
+		return &fixtureContextMechanism{context: fixtureSecurityContext(t)}
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	result := make(chan error, 1)
@@ -289,26 +254,33 @@ func TestKerberosSessionHonorsCanceledContext(t *testing.T) {
 
 func TestKerberosSessionLimitsBootstrapAndResponseBodies(t *testing.T) {
 	connection := &fixtureConnection{id: "limit"}
+	challengeToken := fixtureSPNEGOResponseHeader(t, spnego.NegStateAcceptIncomplete, []byte("challenge"))
+	completed := fixtureSPNEGOResponseHeader(t, spnego.NegStateAcceptCompleted, []byte("ap-rep"))
 	steps := make([]kerberosHTTPFixture, kerberosMaxBootstrapExchanges)
 	for index := range steps {
-		steps[index] = kerberosHTTPFixture{status: http.StatusUnauthorized, connection: connection}
+		wwwAuth := "Negotiate"
+		if index > 0 {
+			wwwAuth = challengeToken
+		}
+		steps[index] = kerberosHTTPFixture{status: http.StatusUnauthorized, connection: connection, wwwAuth: wwwAuth}
 	}
 	transport := &scriptedKerberosTransport{steps: steps}
-	session := newFixtureKerberosSession(transport, func(client *http.Client) kerberosNegotiator {
-		return &fixtureKerberosNegotiator{client: client, rounds: kerberosMaxBootstrapExchanges + 1, context: fixtureSecurityContext(t)}
+	session := newFixtureKerberosSession(transport, func() gssapi.ContextMechanism {
+		return &fixtureContextMechanism{rounds: kerberosMaxBootstrapExchanges + 1, context: fixtureSecurityContext(t)}
 	})
-	if err := session.establishForTest(); err == nil || !strings.Contains(err.Error(), "exceeded five") {
+	if err := session.establishForTest(); err == nil || !strings.Contains(err.Error(), "exceeded 5 exchanges") {
 		t.Fatalf("exchange limit error = %v", err)
 	}
 	if transport.calls() != kerberosMaxBootstrapExchanges {
 		t.Fatalf("HTTP exchanges = %d", transport.calls())
 	}
 
-	transport = &scriptedKerberosTransport{steps: []kerberosHTTPFixture{{
-		status: http.StatusOK, connection: connection, body: strings.Repeat("x", kerberosMaxBootstrapBody+1),
-	}}}
-	session = newFixtureKerberosSession(transport, func(client *http.Client) kerberosNegotiator {
-		return &fixtureKerberosNegotiator{client: client, rounds: 1, context: fixtureSecurityContext(t)}
+	transport = &scriptedKerberosTransport{steps: []kerberosHTTPFixture{
+		{status: http.StatusUnauthorized, connection: connection, wwwAuth: "Negotiate"},
+		{status: http.StatusOK, connection: connection, wwwAuth: completed, body: strings.Repeat("x", kerberosMaxBootstrapBody+1)},
+	}}
+	session = newFixtureKerberosSession(transport, func() gssapi.ContextMechanism {
+		return &fixtureContextMechanism{context: fixtureSecurityContext(t)}
 	})
 	if err := session.establishForTest(); err == nil || !strings.Contains(err.Error(), "exceeds") {
 		t.Fatalf("body limit error = %v", err)
@@ -318,115 +290,121 @@ func TestKerberosSessionLimitsBootstrapAndResponseBodies(t *testing.T) {
 func TestKerberosSessionRetriesBootstrapOnConnectionReplacement(t *testing.T) {
 	first := &fixtureConnection{id: "first"}
 	second := &fixtureConnection{id: "second"}
+	completed := fixtureSPNEGOResponseHeader(t, spnego.NegStateAcceptCompleted, []byte("ap-rep"))
 	transport := &scriptedKerberosTransport{steps: []kerberosHTTPFixture{
-		{status: http.StatusUnauthorized, connection: first},
-		{status: http.StatusOK, connection: second},
-		{status: http.StatusUnauthorized, connection: second},
-		{status: http.StatusOK, connection: second},
+		{status: http.StatusUnauthorized, connection: first, wwwAuth: "Negotiate"},
+		{status: http.StatusUnauthorized, connection: second, wwwAuth: "Negotiate"},
+		{status: http.StatusUnauthorized, connection: second, wwwAuth: "Negotiate"},
+		{status: http.StatusOK, connection: second, wwwAuth: completed},
 	}}
 	factoryCalls := 0
-	session := newFixtureKerberosSession(transport, func(client *http.Client) kerberosNegotiator {
+	session := newFixtureKerberosSession(transport, func() gssapi.ContextMechanism {
 		factoryCalls++
-		return &fixtureKerberosNegotiator{client: client, rounds: 2, unauthenticatedFirst: true, context: fixtureSecurityContext(t)}
+		return &fixtureContextMechanism{context: fixtureSecurityContext(t)}
 	})
 	if err := session.establishForTest(); err != nil {
 		t.Fatal(err)
 	}
-	if factoryCalls != 1 || session.connection != second {
-		t.Fatalf("reconnect result = factories %d, connection %v", factoryCalls, session.connection)
+	if factoryCalls != 2 || session.httpSession.Conn() != second {
+		t.Fatalf("reconnect result = factories %d, connection %v", factoryCalls, session.httpSession.Conn())
 	}
 }
 
 func TestKerberosSessionRejectsRedirects(t *testing.T) {
-	transport := &scriptedKerberosTransport{steps: []kerberosHTTPFixture{{
-		status: http.StatusFound, connection: &fixtureConnection{id: "redirect"}, location: "http://other.example.test/wsman",
-	}}}
-	session := newFixtureKerberosSession(transport, func(client *http.Client) kerberosNegotiator {
-		return &fixtureKerberosNegotiator{client: client, rounds: 1, context: fixtureSecurityContext(t)}
+	connection := &fixtureConnection{id: "redirect"}
+	completed := fixtureSPNEGOResponseHeader(t, spnego.NegStateAcceptCompleted, []byte("ap-rep"))
+	transport := &scriptedKerberosTransport{steps: []kerberosHTTPFixture{
+		{status: http.StatusUnauthorized, connection: connection, wwwAuth: "Negotiate"},
+		{status: http.StatusFound, connection: connection, wwwAuth: completed, location: "http://other.example.test/wsman"},
+	}}
+	session := newFixtureKerberosSession(transport, func() gssapi.ContextMechanism {
+		return &fixtureContextMechanism{context: fixtureSecurityContext(t)}
 	})
-	if err := session.establishForTest(); err == nil || !strings.Contains(err.Error(), "redirects are not permitted") {
+	if err := session.establishForTest(); err == nil || !strings.Contains(err.Error(), "HTTP status 302") {
 		t.Fatalf("redirect error = %v", err)
 	}
 }
 
 func TestKerberosSessionPostModesAndConnectionLoss(t *testing.T) {
 	connection := &fixtureConnection{id: "bound"}
-	initiator, acceptor := newTestKerberosGSSPair(t, 18, []byte("0123456789abcdef0123456789abcdef"), true)
+	completed := fixtureSPNEGOResponseHeader(t, spnego.NegStateAcceptCompleted, []byte("ap-rep"))
+	initiator, acceptor := newTestSecurityContextPair(t, 18, []byte("0123456789abcdef0123456789abcdef"), true)
 	encryptedTransport := &encryptedKerberosTransport{
-		connection: connection, serverAdapter: acceptor, response: "<encrypted-response/>",
+		connection: connection, serverContext: acceptor, response: "<encrypted-response/>", completeHeader: completed,
 	}
-	session := newFixtureKerberosSession(encryptedTransport, func(client *http.Client) kerberosNegotiator {
-		return &fixtureKerberosNegotiator{client: client, rounds: 1, context: initiator.context.(gssapi.Context)}
+	session := newFixtureKerberosSession(encryptedTransport, func() gssapi.ContextMechanism {
+		return &fixtureContextMechanism{context: initiator}
 	})
 	session.requireEncryption = true
 	result, err := session.post(context.Background(), "<encrypted-soap/>", 1024)
 	if err != nil || result != "<encrypted-response/>" {
 		t.Fatalf("protected post = %q, %v", result, err)
 	}
-	if encryptedTransport.request != "<encrypted-soap/>" || encryptedTransport.calls != 2 {
+	if encryptedTransport.request != "<encrypted-soap/>" || encryptedTransport.calls != 3 {
 		t.Fatalf("protected request/calls = %q/%d", encryptedTransport.request, encryptedTransport.calls)
 	}
 
-	transport := &scriptedKerberosTransport{steps: []kerberosHTTPFixture{{status: http.StatusOK, connection: connection}}}
-	session = newFixtureKerberosSession(transport, func(client *http.Client) kerberosNegotiator {
-		return &fixtureKerberosNegotiator{client: client, rounds: 1, context: fixtureSecurityContext(t)}
-	})
-	transport.steps = []kerberosHTTPFixture{
-		{status: http.StatusOK, connection: connection},
+	transport := &scriptedKerberosTransport{steps: []kerberosHTTPFixture{
+		{status: http.StatusUnauthorized, connection: connection, wwwAuth: "Negotiate"},
+		{status: http.StatusOK, connection: connection, wwwAuth: completed},
 		{status: http.StatusOK, connection: connection, contentType: soapXML, body: "<response/>"},
-	}
-	session = newFixtureKerberosSession(transport, func(client *http.Client) kerberosNegotiator {
-		return &fixtureKerberosNegotiator{client: client, rounds: 1, context: fixtureSecurityContext(t)}
+	}}
+	session = newFixtureKerberosSession(transport, func() gssapi.ContextMechanism {
+		return &fixtureContextMechanism{context: fixtureSecurityContext(t)}
 	})
 	result, err = session.post(context.Background(), "<soap/>", 1024)
 	if err != nil || result != "<response/>" {
 		t.Fatalf("plaintext post = %q, %v", result, err)
 	}
-	if bodies := transport.bodies(); len(bodies) != 2 || bodies[0] != "" || bodies[1] != "<soap/>" {
+	if bodies := transport.bodies(); len(bodies) != 3 || bodies[0] != "" || bodies[1] != "" || bodies[2] != "<soap/>" {
 		t.Fatalf("plaintext request bodies = %q", bodies)
 	}
 	transport.steps = append(transport.steps, kerberosHTTPFixture{
 		status: http.StatusOK, connection: connection, contentType: soapXML, body: "<second/>",
 	})
 	result, err = session.post(context.Background(), "<soap-two/>", 1024)
-	if err != nil || result != "<second/>" || transport.calls() != 3 {
+	if err != nil || result != "<second/>" || transport.calls() != 4 {
 		t.Fatalf("reused plaintext post = %q, %v, calls %d", result, err, transport.calls())
 	}
 
 	replacement := &fixtureConnection{id: "replacement"}
 	transport = &scriptedKerberosTransport{steps: []kerberosHTTPFixture{
-		{status: http.StatusOK, connection: connection},
+		{status: http.StatusUnauthorized, connection: connection, wwwAuth: "Negotiate"},
+		{status: http.StatusOK, connection: connection, wwwAuth: completed},
 		{status: http.StatusOK, connection: replacement, contentType: soapXML, body: "<response/>"},
 	}}
-	session = newFixtureKerberosSession(transport, func(client *http.Client) kerberosNegotiator {
-		return &fixtureKerberosNegotiator{client: client, rounds: 1, context: fixtureSecurityContext(t)}
+	session = newFixtureKerberosSession(transport, func() gssapi.ContextMechanism {
+		return &fixtureContextMechanism{context: fixtureSecurityContext(t)}
 	})
-	if _, err := session.post(context.Background(), "<soap/>", 1024); err == nil || !strings.Contains(err.Error(), "was not replayed") {
-		t.Fatalf("connection replacement error = %v", err)
+	if _, err := session.post(context.Background(), "<soap/>", 1024); !errors.Is(err, spnego.ErrConnectionChanged) {
+		t.Fatalf("connection replacement error = %v, want spnego.ErrConnectionChanged", err)
 	}
-	if transport.calls() != 2 || session.state != kerberosSessionInvalid {
+	if transport.calls() != 3 || session.state != kerberosSessionInvalid {
 		t.Fatalf("replacement calls/state = %d/%d", transport.calls(), session.state)
 	}
 	transport.steps = append(transport.steps,
-		kerberosHTTPFixture{status: http.StatusOK, connection: replacement},
+		kerberosHTTPFixture{status: http.StatusUnauthorized, connection: replacement, wwwAuth: "Negotiate"},
+		kerberosHTTPFixture{status: http.StatusOK, connection: replacement, wwwAuth: completed},
 		kerberosHTTPFixture{status: http.StatusOK, connection: replacement, contentType: soapXML, body: "<fresh/>"})
 	result, err = session.post(context.Background(), "<fresh-soap/>", 1024)
-	if err != nil || result != "<fresh/>" || transport.calls() != 4 {
+	if err != nil || result != "<fresh/>" || transport.calls() != 6 {
 		t.Fatalf("fresh post after replacement = %q, %v, calls %d", result, err, transport.calls())
 	}
-	if bodies := transport.bodies(); bodies[2] != "" || bodies[3] != "<fresh-soap/>" {
+	if bodies := transport.bodies(); bodies[3] != "" || bodies[4] != "" || bodies[5] != "<fresh-soap/>" {
 		t.Fatalf("post-replacement request bodies = %q", bodies)
 	}
 }
 
 func TestKerberosPlaintextResponseRejectsDisguisedContentType(t *testing.T) {
 	connection := &fixtureConnection{id: "content-type"}
+	completed := fixtureSPNEGOResponseHeader(t, spnego.NegStateAcceptCompleted, []byte("ap-rep"))
 	transport := &scriptedKerberosTransport{steps: []kerberosHTTPFixture{
-		{status: http.StatusOK, connection: connection},
+		{status: http.StatusUnauthorized, connection: connection, wwwAuth: "Negotiate"},
+		{status: http.StatusOK, connection: connection, wwwAuth: completed},
 		{status: http.StatusOK, connection: connection, contentType: `text/plain;note="application/soap+xml"`, body: "<response/>"},
 	}}
-	session := newFixtureKerberosSession(transport, func(client *http.Client) kerberosNegotiator {
-		return &fixtureKerberosNegotiator{client: client, rounds: 1, context: fixtureSecurityContext(t)}
+	session := newFixtureKerberosSession(transport, func() gssapi.ContextMechanism {
+		return &fixtureContextMechanism{context: fixtureSecurityContext(t)}
 	})
 
 	_, err := session.post(context.Background(), "<soap/>", 1024)
@@ -450,7 +428,7 @@ func TestKerberosSessionEncryptedResponseHandling(t *testing.T) {
 			!errors.As(err, &fault) || fault.WSManCode != "2147942606" {
 			t.Fatalf("SOAP fault = %#v", err)
 		}
-		if session.state != kerberosSessionEstablished || transport.calls != 2 {
+		if session.state != kerberosSessionEstablished || transport.calls != 3 {
 			t.Fatalf("fault state/calls = %d/%d", session.state, transport.calls)
 		}
 	})
@@ -476,7 +454,7 @@ func TestKerberosSessionEncryptedResponseHandling(t *testing.T) {
 			if !errors.As(err, &kerberosError) || kerberosError.Stage != test.wantStage {
 				t.Fatalf("error = %#v, want stage %q", err, test.wantStage)
 			}
-			if session.state != kerberosSessionInvalid || transport.calls != 2 {
+			if session.state != kerberosSessionInvalid || transport.calls != 3 {
 				t.Fatalf("failure state/calls = %d/%d", session.state, transport.calls)
 			}
 		})
@@ -508,17 +486,40 @@ func TestKerberosEncryptedOperationTimeoutsRetryUntilCompletion(t *testing.T) {
 	if command.ExitCode() != 123 {
 		t.Fatalf("exit code = %d, want 123", command.ExitCode())
 	}
-	if transport.calls != 6 {
-		t.Fatalf("encrypted HTTP calls = %d, want 6", transport.calls)
+	if transport.calls != 7 {
+		t.Fatalf("encrypted HTTP calls = %d, want 7", transport.calls)
 	}
 }
 
 func TestKerberosPlaintextResponseReadHonorsDeadline(t *testing.T) {
 	connection := &fixtureConnection{id: "deadline"}
+	completed := fixtureSPNEGOResponseHeader(t, spnego.NegStateAcceptCompleted, []byte("ap-rep"))
 	body := &contextResponseBody{}
+	requests := 0
 	transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		requests++
 		if trace := httptrace.ContextClientTrace(request.Context()); trace != nil && trace.GotConn != nil {
-			trace.GotConn(httptrace.GotConnInfo{Conn: connection})
+			trace.GotConn(httptrace.GotConnInfo{Conn: connection, Reused: requests > 1})
+		}
+		if requests == 1 {
+			header := make(http.Header)
+			header.Set(spnego.HTTPHeaderAuthResponse, "Negotiate")
+			return &http.Response{
+				StatusCode: http.StatusUnauthorized,
+				Header:     header,
+				Body:       http.NoBody,
+				Request:    request,
+			}, nil
+		}
+		if requests == 2 {
+			header := make(http.Header)
+			header.Set(spnego.HTTPHeaderAuthResponse, completed)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     header,
+				Body:       http.NoBody,
+				Request:    request,
+			}, nil
 		}
 		body.context = request.Context()
 		return &http.Response{
@@ -528,9 +529,11 @@ func TestKerberosPlaintextResponseReadHonorsDeadline(t *testing.T) {
 			Request:    request,
 		}, nil
 	})
-	session := &kerberosSession{
-		state: kerberosSessionEstablished, endpoint: "http://host.example.test:5985/wsman",
-		connection: connection, httpClient: &http.Client{Transport: transport},
+	session := newFixtureKerberosSession(transport, func() gssapi.ContextMechanism {
+		return &fixtureContextMechanism{context: fixtureSecurityContext(t)}
+	})
+	if err := session.establishForTest(); err != nil {
+		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
@@ -545,7 +548,11 @@ func TestKerberosPlaintextResponseReadHonorsDeadline(t *testing.T) {
 }
 
 type expiredKerberosContext struct {
-	gssapi.Context
+	*gssapi.SecurityContext
+}
+
+func (expiredKerberosContext) WrapSplit([]byte, bool) ([]byte, []byte, error) {
+	return nil, nil, errors.New("Kerberos security context expired")
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -569,39 +576,38 @@ func (body *contextResponseBody) Close() error {
 	return nil
 }
 
-func (expiredKerberosContext) Wrap([]byte, bool) ([]byte, error) {
-	return nil, errors.New("Kerberos security context expired")
-}
-
 func TestKerberosSessionExpiredContextReauthenticatesWithoutReplay(t *testing.T) {
 	firstConnection := &fixtureConnection{id: "expired"}
 	secondConnection := &fixtureConnection{id: "renewed"}
+	completed := fixtureSPNEGOResponseHeader(t, spnego.NegStateAcceptCompleted, []byte("ap-rep"))
 	transport := &scriptedKerberosTransport{steps: []kerberosHTTPFixture{
-		{status: http.StatusOK, connection: firstConnection},
-		{status: http.StatusOK, connection: secondConnection},
+		{status: http.StatusUnauthorized, connection: firstConnection, wwwAuth: "Negotiate"},
+		{status: http.StatusOK, connection: firstConnection, wwwAuth: completed},
+		{status: http.StatusUnauthorized, connection: secondConnection, wwwAuth: "Negotiate"},
+		{status: http.StatusOK, connection: secondConnection, wwwAuth: completed},
 	}}
 	factoryCalls := 0
-	session := newFixtureKerberosSession(transport, func(client *http.Client) kerberosNegotiator {
+	session := newFixtureKerberosSession(transport, func() gssapi.ContextMechanism {
 		factoryCalls++
 		securityContext := fixtureSecurityContext(t)
 		if factoryCalls == 1 {
-			securityContext = expiredKerberosContext{Context: securityContext}
+			return &fixtureContextMechanism{context: expiredKerberosContext{SecurityContext: securityContext}}
 		}
-		return &fixtureKerberosNegotiator{client: client, rounds: 1, context: securityContext}
+		return &fixtureContextMechanism{context: securityContext}
 	})
 	session.requireEncryption = true
 
 	if _, err := session.post(context.Background(), "<must-not-replay/>", 1024); err == nil || !strings.Contains(err.Error(), "expired") {
 		t.Fatalf("expired context error = %v", err)
 	}
-	if session.state != kerberosSessionInvalid || transport.calls() != 1 {
-		t.Fatalf("expired state/calls = %d/%d, want invalid/1", session.state, transport.calls())
+	if session.state != kerberosSessionInvalid || transport.calls() != 2 {
+		t.Fatalf("expired state/calls = %d/%d, want invalid/2", session.state, transport.calls())
 	}
 	if err := session.establishForTest(); err != nil {
 		t.Fatal(err)
 	}
-	if session.state != kerberosSessionEstablished || session.connection != secondConnection || factoryCalls != 2 || transport.calls() != 2 {
-		t.Fatalf("renewed state/connection/factory/calls = %d/%v/%d/%d", session.state, session.connection, factoryCalls, transport.calls())
+	if session.state != kerberosSessionEstablished || session.httpSession.Conn() != secondConnection || factoryCalls != 2 || transport.calls() != 4 {
+		t.Fatalf("renewed state/connection/factory/calls = %d/%v/%d/%d", session.state, session.httpSession.Conn(), factoryCalls, transport.calls())
 	}
 	for index, body := range transport.bodies() {
 		if body != "" {
@@ -610,27 +616,14 @@ func TestKerberosSessionExpiredContextReauthenticatesWithoutReplay(t *testing.T)
 	}
 }
 
-func TestKerberosBoundedReadCloserReportsBytesWrittenOnOverflow(t *testing.T) {
-	body := io.NopCloser(strings.NewReader("12345"))
-	reader := &kerberosBoundedReadCloser{reader: body, closer: body, remaining: 4}
-	buffer := make([]byte, 8)
-
-	count, err := reader.Read(buffer)
-	if count != 5 || err == nil || !strings.Contains(err.Error(), "exceeds configured limit") {
-		t.Fatalf("overflow read = (%d, %v), want (5, limit error)", count, err)
-	}
-	if string(buffer[:count]) != "12345" {
-		t.Fatalf("overflow bytes = %q", buffer[:count])
-	}
-}
-
 func newEncryptedFixtureSession(t *testing.T, response string) (*kerberosSession, *encryptedKerberosTransport) {
 	t.Helper()
 	connection := &fixtureConnection{id: "encrypted"}
-	initiator, acceptor := newTestKerberosGSSPair(t, 18, []byte("0123456789abcdef0123456789abcdef"), true)
-	transport := &encryptedKerberosTransport{connection: connection, serverAdapter: acceptor, response: response}
-	session := newFixtureKerberosSession(transport, func(client *http.Client) kerberosNegotiator {
-		return &fixtureKerberosNegotiator{client: client, rounds: 1, context: initiator.context.(gssapi.Context)}
+	completed := fixtureSPNEGOResponseHeader(t, spnego.NegStateAcceptCompleted, []byte("ap-rep"))
+	initiator, acceptor := newTestSecurityContextPair(t, 18, []byte("0123456789abcdef0123456789abcdef"), true)
+	transport := &encryptedKerberosTransport{connection: connection, serverContext: acceptor, response: response, completeHeader: completed}
+	session := newFixtureKerberosSession(transport, func() gssapi.ContextMechanism {
+		return &fixtureContextMechanism{context: initiator}
 	})
 	session.requireEncryption = true
 	return session, transport
@@ -650,50 +643,6 @@ func TestKerberosSessionCloseIsIdempotent(t *testing.T) {
 	}
 	if _, err := session.post(context.Background(), "<soap/>", 1024); err == nil || !strings.Contains(err.Error(), "closed") {
 		t.Fatalf("post after close error = %v", err)
-	}
-}
-
-func TestKerberosSSPISessionLifecycle(t *testing.T) {
-	connection := &fixtureConnection{id: "sspi"}
-	authenticator := &fixtureKerberosSSPIAuthenticator{
-		protector:  &fixtureKerberosProtector{},
-		connection: connection,
-	}
-	session := newFixtureKerberosSession(&scriptedKerberosTransport{}, nil)
-	session.sspi = authenticator
-
-	if err := session.establishForTest(); err != nil {
-		t.Fatal(err)
-	}
-	if authenticator.establishCalls != 1 || session.protector != authenticator.protector || session.connection != connection || session.state != kerberosSessionEstablished {
-		t.Fatalf("established state = calls %d, protector %v, connection %v, state %d", authenticator.establishCalls, session.protector, session.connection, session.state)
-	}
-	session.invalidateLocked()
-	if authenticator.resetCalls != 1 || session.protector != nil || session.connection != nil || session.state != kerberosSessionInvalid {
-		t.Fatalf("invalidated state = resets %d, protector %v, connection %v, state %d", authenticator.resetCalls, session.protector, session.connection, session.state)
-	}
-	if err := session.close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := session.close(); err != nil {
-		t.Fatal(err)
-	}
-	if authenticator.closeCalls != 1 || session.state != kerberosSessionClosed {
-		t.Fatalf("closed state = closes %d, state %d", authenticator.closeCalls, session.state)
-	}
-}
-
-func TestKerberosSSPISessionResetsFailedContext(t *testing.T) {
-	authenticator := &fixtureKerberosSSPIAuthenticator{establishErr: errors.New("SSPI failed")}
-	session := newFixtureKerberosSession(&scriptedKerberosTransport{}, nil)
-	session.sspi = authenticator
-
-	err := session.establishForTest()
-	if err == nil || !strings.Contains(err.Error(), "SSPI failed") {
-		t.Fatalf("establish error = %v", err)
-	}
-	if authenticator.establishCalls != 1 || authenticator.resetCalls != 1 || session.state != kerberosSessionInvalid {
-		t.Fatalf("failed state = establishes %d, resets %d, state %d", authenticator.establishCalls, authenticator.resetCalls, session.state)
 	}
 }
 
@@ -739,89 +688,108 @@ func (session *kerberosSession) establishForTest() error {
 	return session.establishLocked(context.Background())
 }
 
-func newFixtureKerberosSession(transport http.RoundTripper, factory func(*http.Client) kerberosNegotiator) *kerberosSession {
-	httpClient := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
-		return errors.New("redirects are not permitted during Kerberos authentication")
-	}}
-	return &kerberosSession{
-		state: kerberosSessionCredentialsReady, endpoint: "http://host.example.test:5985/wsman", spn: "HTTP/host.example.test",
-		httpClient: httpClient, newNegotiator: factory,
+func newFixtureSessionBootstrap(
+	session *kerberosSession,
+	factory spnego.ContextMechanismFactory,
+) func(context.Context) (*spnego.HTTPSession, *http.Response, error) {
+	return func(ctx context.Context) (*spnego.HTTPSession, *http.Response, error) {
+		return spnego.BootstrapHTTPSession(
+			ctx,
+			session.httpClient,
+			session.newBootstrapRequest,
+			session.spn,
+			factory,
+			spnego.WithMaxBootstrapExchanges(kerberosMaxBootstrapExchanges),
+			spnego.WithMaxBootstrapBodyBytes(kerberosMaxBootstrapBody),
+			spnego.WithRequireMutualAuth(true),
+		)
 	}
 }
 
-func fixtureSecurityContext(t *testing.T) gssapi.Context {
+func newFixtureKerberosSession(transport http.RoundTripper, factory spnego.ContextMechanismFactory) *kerberosSession {
+	httpClient := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return errors.New("redirects are not permitted during Kerberos authentication")
+	}}
+	session := &kerberosSession{
+		state: kerberosSessionCredentialsReady, endpoint: "http://host.example.test:5985/wsman", spn: "HTTP/host.example.test",
+		httpClient: httpClient,
+	}
+	if factory != nil {
+		session.bootstrap = newFixtureSessionBootstrap(session, factory)
+	}
+	return session
+}
+
+func newTestSecurityContextPair(t testing.TB, keyType int32, key []byte, acceptorSubkey bool) (*gssapi.SecurityContext, *gssapi.SecurityContext) {
 	t.Helper()
-	context, err := gssapi.NewSecurityContext(types.EncryptionKey{
+	encryptionKey := types.EncryptionKey{KeyType: keyType, KeyValue: key}
+	initiator, err := gssapi.NewSecurityContext(encryptionKey, true, 0, 0, acceptorSubkey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acceptor, err := gssapi.NewSecurityContext(encryptionKey, false, 0, 0, acceptorSubkey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return initiator, acceptor
+}
+
+func fixtureSecurityContext(t *testing.T) *gssapi.SecurityContext {
+	t.Helper()
+	ctx, err := gssapi.NewSecurityContext(types.EncryptionKey{
 		KeyType: 18, KeyValue: []byte("0123456789abcdef0123456789abcdef"),
 	}, true, 0, 0, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return context
+	return ctx
 }
 
-type fixtureKerberosNegotiator struct {
-	client               *http.Client
-	rounds               int
-	unauthenticatedFirst bool
-	context              gssapi.Context
-	err                  error
-}
-
-type fixtureKerberosProtector struct{}
-
-func (*fixtureKerberosProtector) wrap(message []byte) ([]byte, []byte, error) {
-	return []byte("header"), append([]byte(nil), message...), nil
-}
-
-func (*fixtureKerberosProtector) unwrap(_ []byte, payload []byte) ([]byte, error) {
-	return append([]byte(nil), payload...), nil
-}
-
-type fixtureKerberosSSPIAuthenticator struct {
-	protector      kerberosMessageProtector
-	connection     net.Conn
-	establishErr   error
-	establishCalls int
-	resetCalls     int
-	closeCalls     int
-}
-
-func (authenticator *fixtureKerberosSSPIAuthenticator) establish(context.Context, *http.Client, string, string) (kerberosMessageProtector, net.Conn, error) {
-	authenticator.establishCalls++
-	return authenticator.protector, authenticator.connection, authenticator.establishErr
-}
-
-func (authenticator *fixtureKerberosSSPIAuthenticator) reset() error {
-	authenticator.resetCalls++
-	return nil
-}
-
-func (authenticator *fixtureKerberosSSPIAuthenticator) close() error {
-	authenticator.closeCalls++
-	return nil
-}
-
-func (negotiator *fixtureKerberosNegotiator) Do(request *http.Request) (*http.Response, error) {
-	var response *http.Response
-	for round := 0; round < negotiator.rounds; round++ {
-		if response != nil && response.Body != nil {
-			response.Body.Close()
-		}
-		var err error
-		current := request.Clone(request.Context())
-		if round > 0 || !negotiator.unauthenticatedFirst {
-			current.Header.Set(spnego.HTTPHeaderAuthRequest, "Negotiate fixture")
-		}
-		response, err = negotiator.client.Do(current)
-		if err != nil {
-			return response, err
-		}
+func fixtureSPNEGOResponseHeader(t testing.TB, state spnego.NegState, token []byte) string {
+	t.Helper()
+	resp := spnego.SPNEGOToken{
+		Resp: true,
+		NegTokenResp: spnego.NegTokenResp{
+			NegState:      asn1.Enumerated(state),
+			SupportedMech: gssapi.OIDKRB5.OID(),
+			ResponseToken: token,
+		},
 	}
-	return response, negotiator.err
+	raw, err := resp.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return "Negotiate " + base64.StdEncoding.EncodeToString(raw)
 }
 
-func (negotiator *fixtureKerberosNegotiator) Context() gssapi.Context { return negotiator.context }
+type fixtureContextMechanism struct {
+	context gssapi.Context
+	err     error
+	rounds  int
+	calls   int
+}
+
+func (*fixtureContextMechanism) OID() asn1.ObjectIdentifier {
+	return gssapi.OIDKRB5.OID()
+}
+
+func (m *fixtureContextMechanism) InitSecContext(_ string, input []byte, _ ...gssapi.MechanismOption) ([]byte, gssapi.Context, bool, error) {
+	if m.err != nil {
+		return nil, nil, false, m.err
+	}
+	m.calls++
+	if len(input) == 0 {
+		return []byte("client-init"), nil, false, nil
+	}
+	if m.calls <= m.rounds {
+		return []byte("round-token"), nil, false, nil
+	}
+	return nil, m.context, m.context != nil, nil
+}
+
+func (*fixtureContextMechanism) AcceptSecContext([]byte, ...gssapi.MechanismOption) ([]byte, gssapi.Context, bool, error) {
+	return nil, nil, false, errors.New("not implemented")
+}
 
 type kerberosHTTPFixture struct {
 	status      int
@@ -829,6 +797,7 @@ type kerberosHTTPFixture struct {
 	body        string
 	contentType string
 	location    string
+	wwwAuth     string
 }
 
 type scriptedKerberosTransport struct {
@@ -846,7 +815,8 @@ type cancelableKerberosTransport struct {
 type encryptedKerberosTransport struct {
 	connection         net.Conn
 	responseConnection net.Conn
-	serverAdapter      *kerberosGSSAdapter
+	serverContext      *gssapi.SecurityContext
+	completeHeader     string
 	response           string
 	responses          []string
 	responseStatus     int
@@ -860,26 +830,40 @@ type encryptedKerberosTransport struct {
 func (transport *encryptedKerberosTransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	transport.calls++
 	connection := transport.connection
-	if transport.calls > 1 && transport.responseConnection != nil {
+	if transport.calls > 2 && transport.responseConnection != nil {
 		connection = transport.responseConnection
 	}
 	if trace := httptrace.ContextClientTrace(request.Context()); trace != nil && trace.GotConn != nil {
 		trace.GotConn(httptrace.GotConnInfo{Conn: connection, Reused: transport.calls > 1})
 	}
 	if transport.calls == 1 {
+		header := make(http.Header)
+		header.Set(spnego.HTTPHeaderAuthResponse, "Negotiate")
 		return &http.Response{
-			StatusCode: http.StatusOK, Header: make(http.Header), Body: http.NoBody, Request: request,
+			StatusCode: http.StatusUnauthorized,
+			Header:     header,
+			Body:       http.NoBody,
+			Request:    request,
+		}, nil
+	}
+	if transport.calls == 2 {
+		header := make(http.Header)
+		if transport.completeHeader != "" {
+			header.Set(spnego.HTTPHeaderAuthResponse, transport.completeHeader)
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK, Header: header, Body: http.NoBody, Request: request,
 		}, nil
 	}
 	requestBody, err := io.ReadAll(request.Body)
 	if err != nil {
 		return nil, err
 	}
-	framer, err := newKerberosMessageFramer(4096)
+	framer, err := spnego.NewSessionMessageFramer(transport.serverContext, soapXMLContentType, 4096)
 	if err != nil {
 		return nil, err
 	}
-	plaintext, err := framer.open(request.Header.Get("Content-Type"), requestBody, transport.serverAdapter)
+	plaintext, err := framer.Open(request.Header.Get("Content-Type"), requestBody)
 	if err != nil {
 		return nil, err
 	}
@@ -890,7 +874,7 @@ func (transport *encryptedKerberosTransport) RoundTrip(request *http.Request) (*
 	}
 	responseBody := transport.response
 	if len(transport.responses) > 0 {
-		responseIndex := transport.calls - 2
+		responseIndex := transport.calls - 3
 		if responseIndex >= len(transport.responses) {
 			return nil, errors.New("unexpected encrypted Kerberos request")
 		}
@@ -906,17 +890,17 @@ func (transport *encryptedKerberosTransport) RoundTrip(request *http.Request) (*
 	if transport.oversized {
 		return &http.Response{
 			StatusCode: status, Header: make(http.Header),
-			Body: io.NopCloser(strings.NewReader(strings.Repeat("x", 1024+kerberosMaxWrapOverhead+kerberosMaxMetadataSize+1))), Request: request,
+			Body: io.NopCloser(strings.NewReader(strings.Repeat("x", 1024+transport.serverContext.WrapOverhead()+kerberosMaxMetadataSize+1))), Request: request,
 		}, nil
 	}
-	contentType, sealedResponse, err := framer.seal([]byte(responseBody), transport.serverAdapter)
+	contentType, sealedResponse, err := framer.Seal([]byte(responseBody))
 	if err != nil {
 		return nil, err
 	}
 	header := make(http.Header)
 	header.Set("Content-Type", contentType)
 	if transport.tamper {
-		terminalLength := len("--" + kerberosMultipartBoundary + "--\r\n")
+		terminalLength := len("--" + debugEncryptedBoundary + "--\r\n")
 		sealedResponse[len(sealedResponse)-terminalLength-1] ^= 0xff
 	}
 	return &http.Response{
@@ -958,6 +942,9 @@ func (transport *scriptedKerberosTransport) RoundTrip(request *http.Request) (*h
 	}
 	if step.location != "" {
 		header.Set("Location", step.location)
+	}
+	if step.wwwAuth != "" {
+		header.Set(spnego.HTTPHeaderAuthResponse, step.wwwAuth)
 	}
 	return &http.Response{
 		StatusCode: step.status, Status: http.StatusText(step.status), Header: header,

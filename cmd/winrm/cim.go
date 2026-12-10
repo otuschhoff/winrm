@@ -1,9 +1,9 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -16,9 +16,10 @@ import (
 )
 
 const (
-	shellCIM          = "cim"
-	defaultCIMFormat  = "json"
-	defaultCIMMaxElem = 100
+	shellCIM             = "cim"
+	defaultCIMFormat     = "json"
+	defaultCIMMaxElem    = 100
+	minMetaCommandFields = 2
 )
 
 func runClientCIM(
@@ -49,6 +50,9 @@ func runCIMSession(
 		op = "query"
 	}
 	if err := executeCIMOp(ctx, client, op, o, stdout); err != nil {
+		if ctx.Err() != nil {
+			return exitCodeInterrupt, ctx.Err()
+		}
 		return exitCodeGeneral, withOperation("execute CIM "+op, "The remote CIM/WMI operation failed. Check the namespace, class, WQL syntax, and permissions in Details.", err)
 	}
 	return 0, nil
@@ -109,38 +113,23 @@ func runCIMInteractive(
 	stdout, stderr io.Writer,
 	interrupts *interruptHandler,
 ) (int, error) {
-	sessionCtx, sessionCancel := context.WithCancel(ctx)
-	defer sessionCancel()
-
-	isTTY := interactiveInput(o, stdin)
-	reader := psrpInteractiveReader(o, stdin, isTTY, stderr, sessionCancel)
-
 	state := o
 	if strings.TrimSpace(state.cimNamespace) == "" {
 		state.cimNamespace = cim.DefaultNamespace
 	}
 	state.cimFormat = normalizeCIMFormat(state.cimFormat)
 
-	scanner := bufio.NewScanner(reader)
-	lastCode := 0
-	for {
-		prompt := formatCIMPrompt(state)
-		line, ok := readNextPSRPLine(scanner, stdout, prompt, isTTY)
-		if !ok || sessionCtx.Err() != nil {
-			break
-		}
-		if line == "" {
-			continue
-		}
-		if strings.EqualFold(line, "exit") || strings.EqualFold(line, "quit") {
-			break
-		}
-		lastCode = handleCIMREPLLine(sessionCtx, client, &state, line, stdout, stderr, interrupts)
-	}
-	if err := scanner.Err(); err != nil && sessionCtx.Err() == nil {
-		return exitCodeGeneral, withOperation("read CIM stdin", "Could not read local stdin.", err)
-	}
-	return lastCode, nil
+	return runInteractiveREPL(ctx, stdin, stdout, stderr, replConfig{
+		name:   "CIM",
+		opts:   o,
+		prompt: func() string { return formatCIMPrompt(state) },
+		isExit: func(line string) bool {
+			return strings.EqualFold(line, "exit") || strings.EqualFold(line, "quit")
+		},
+		execLine: func(execCtx context.Context, line string) (int, error) {
+			return handleCIMREPLLine(execCtx, client, &state, line, stdout, stderr, interrupts), nil
+		},
+	})
 }
 
 func handleCIMREPLLine(
@@ -173,14 +162,14 @@ func handleCIMMetaCommand(
 	}
 	switch strings.ToLower(fields[0]) {
 	case `\ns`, `\namespace`:
-		if len(fields) < 2 {
+		if len(fields) < minMetaCommandFields {
 			_, _ = fmt.Fprintf(stdout, "namespace: %s\n", state.cimNamespace)
 			return 0
 		}
 		state.cimNamespace = fields[1]
 		return 0
 	case `\format`:
-		if len(fields) < 2 {
+		if len(fields) < minMetaCommandFields {
 			_, _ = fmt.Fprintf(stdout, "format: %s\n", state.cimFormat)
 			return 0
 		}
@@ -192,7 +181,7 @@ func handleCIMMetaCommand(
 		state.cimFormat = f
 		return 0
 	case `\enum`, `\enumerate`:
-		if len(fields) < 2 {
+		if len(fields) < minMetaCommandFields {
 			_, _ = fmt.Fprintln(stderr, `usage: \enum <ClassName>`)
 			return exitCodeGeneral
 		}
@@ -247,13 +236,15 @@ func runCIMCancellableOp(
 	opCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	if interrupts != nil {
-		interrupts.mu.Lock()
-		prev := interrupts.handle
-		interrupts.handle = cancel
-		interrupts.mu.Unlock()
-		defer interrupts.set(prev)
+		defer interrupts.push(cancel)()
 	}
 	if err := executeCIMOp(opCtx, client, op, o, stdout); err != nil {
+		if errors.Is(err, context.Canceled) {
+			if ctx.Err() == nil {
+				_, _ = io.WriteString(stderr, "^C\n")
+			}
+			return exitCodeInterrupt
+		}
 		_, _ = fmt.Fprintln(stderr, err.Error())
 		return exitCodeGeneral
 	}

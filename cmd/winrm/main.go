@@ -49,10 +49,11 @@ const (
 	controlMasterAuto         = "auto"
 	debugUnsafeVerbosityLevel = 2
 	logFileMode               = 0o600
+	signalChannelBuffer       = 2
 )
 
 // version is overridable at build time via -ldflags "-X main.version=...".
-var version = "0.4.1"
+var version = "0.4.2"
 
 type options struct {
 	host, user, auth, realm, krbConfig, ccache, passwordFile string
@@ -619,16 +620,6 @@ func configureDebugLogging(o options, stderr io.Writer) (func(), error) {
 	}, nil
 }
 
-func run(ctx context.Context, args []string, stdin io.ReadCloser, stdout, stderr io.Writer) (int, error) {
-	return runWithResolver(ctx, args, stdin, stdout, stderr, net.DefaultResolver.LookupAddr)
-}
-
-func runWithResolver(ctx context.Context, args []string, stdin io.ReadCloser, stdout, stderr io.Writer,
-	lookupAddr func(context.Context, string) ([]string, error),
-) (int, error) {
-	return runSession(ctx, args, stdin, stdout, stderr, lookupAddr, nil)
-}
-
 func runSession(ctx context.Context, args []string, stdin io.ReadCloser, stdout, stderr io.Writer,
 	lookupAddr func(context.Context, string) ([]string, error), interrupts *interruptHandler,
 ) (int, error) {
@@ -858,11 +849,7 @@ func runShellCommand(ctx context.Context, shell *winrm.Shell, o options, stdin i
 		return exitCodeGeneral, withOperation("start remote command", "Could not start the remote process. Check the command, shell executable, and server restrictions in Details.", err)
 	}
 	if interrupts != nil && interactiveInput(o, stdin) {
-		interrupts.mu.Lock()
-		previous := interrupts.handle
-		interrupts.handle = forwardInterrupt(sessionCtx, cmd.InterruptWithContext, stderr)
-		interrupts.mu.Unlock()
-		defer interrupts.set(previous)
+		defer interrupts.push(forwardInterrupt(sessionCtx, cmd.InterruptWithContext, stderr))()
 		var rawInput io.Reader = stdin
 		if esc, enabled, _ := parseEscapeChar(o.escapeChar); enabled {
 			rawInput = newEscapeFilter(stdin, esc, stderr, sessionCancel)
@@ -880,16 +867,21 @@ func runMain() int {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	interrupts := &interruptHandler{handle: cancel}
-	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, os.Interrupt)
+	signals := make(chan os.Signal, signalChannelBuffer)
+	signal.Notify(signals, shutdownSignals()...)
 	defer signal.Stop(signals)
 	done, stopped := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(stopped)
 		for {
 			select {
-			case <-signals:
-				interrupts.dispatch()
+			case sig := <-signals:
+				if isTerminateSignal(sig) {
+					restoreActiveRawTerminal()
+					cancel()
+					continue
+				}
+				go interrupts.dispatch()
 			case <-done:
 				return
 			}

@@ -91,6 +91,7 @@ func (c *Client) Identify(ctx context.Context) (*Identity, error) {
 		return nil, errors.New("wsman client is not initialized")
 	}
 	msg := soap.NewMessage()
+	msg.Header().Build()
 	msg.CreateBodyElement("Identify", soap.DOM_NS_WSMAN_ID)
 
 	raw, err := c.base.DoSOAP(ctx, msg)
@@ -327,9 +328,9 @@ func appendOptionSet(msg *soap.SoapMessage, header *soap.Element, options []Opti
 func createMUElement(msg *soap.SoapMessage, parent *soap.Element, name string, ns soap.Namespace, mustUnderstand bool) *soap.Element {
 	el := msg.CreateElement(parent, name, ns)
 	if mustUnderstand {
-		el.SetAttr("mustUnderstand", "true")
+		el.SetAttr(soap.NSP_SOAP_ENV+":mustUnderstand", "true")
 	} else {
-		el.SetAttr("mustUnderstand", "false")
+		el.SetAttr(soap.NSP_SOAP_ENV+":mustUnderstand", "false")
 	}
 	return el
 }

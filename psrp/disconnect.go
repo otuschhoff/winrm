@@ -277,9 +277,9 @@ func ConnectRunspacePool(ctx context.Context, client *wsman.Client, shellID stri
 func buildConnectFragments(poolID GUID, frag *Fragmenter) ([]byte, error) {
 	capPayload, err := MarshalCLIXML(&PSObject{
 		Extended: map[string]any{
-			"protocolversion":      "2.3",
-			"PSVersion":            "2.0",
-			"SerializationVersion": "1.1.0.1",
+			"protocolversion":      PSVersion("2.3"),
+			"PSVersion":            PSVersion("2.0"),
+			"SerializationVersion": PSVersion("1.1.0.1"),
 		},
 	})
 	if err != nil {

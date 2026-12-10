@@ -14,11 +14,15 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/otuschhoff/gokrb5/v9/spnego"
 )
 
 func flushCaptureForTest(t testing.TB) {
 	t.Helper()
-	if err := flushWinRMCapture(); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), winrmCaptureFlushTimeout)
+	defer cancel()
+	if err := FlushWinRMCapture(ctx); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -34,7 +38,7 @@ func TestCaptureRecordRedactsSensitiveDataByDefault(t *testing.T) {
 	}
 	request.Header.Set("Authorization", "Basic synthetic-secret")
 	request.Header.Set("Cookie", "session=synthetic-secret")
-	emitWinRMCaptureRecord(7, "request", "encrypted", "unencrypted_payload", []byte("<secret>synthetic-secret</secret>"), request, 0, kerberosSOAPContentType, request.Header)
+	emitWinRMCaptureRecord(7, "request", "encrypted", "unencrypted_payload", []byte("<secret>synthetic-secret</secret>"), request, 0, soapXMLContentType, request.Header)
 	flushCaptureForTest(t)
 
 	encoded, err := os.ReadFile(filePath)
@@ -78,7 +82,7 @@ func TestCaptureRecordUnsafeModeIncludesRawData(t *testing.T) {
 	}
 	request.Header.Set("Authorization", "Basic synthetic-secret")
 	payload := []byte("<secret>synthetic-secret</secret>")
-	emitWinRMCaptureRecord(8, "request", "plaintext", "final_packet", payload, request, 0, kerberosSOAPContentType, request.Header)
+	emitWinRMCaptureRecord(8, "request", "plaintext", "final_packet", payload, request, 0, soapXMLContentType, request.Header)
 	flushCaptureForTest(t)
 
 	encoded, err := os.ReadFile(filePath)
@@ -103,7 +107,7 @@ func TestCaptureDisabledDoesNotCreateFile(t *testing.T) {
 	t.Setenv("OPSCTL_DEBUG_WINRM_CAPTURE", "")
 	t.Setenv("OPSCTL_DEBUG_WINRM_UNSAFE", "1")
 	output := captureDebugStderr(t, func() {
-		emitWinRMCaptureRecord(9, "request", "plaintext", "final_packet", []byte("synthetic-secret"), nil, 0, kerberosSOAPContentType, nil)
+		emitWinRMCaptureRecord(9, "request", "plaintext", "final_packet", []byte("synthetic-secret"), nil, 0, soapXMLContentType, nil)
 	})
 	if output != "" {
 		t.Fatalf("disabled capture output = %q", output)
@@ -117,7 +121,7 @@ func TestCaptureEmptySafeRecordIsMarkedRedacted(t *testing.T) {
 	filePath := filepath.Join(t.TempDir(), "capture.jsonl")
 	t.Setenv("OPSCTL_DEBUG_WINRM_CAPTURE_FILE", filePath)
 	t.Setenv("OPSCTL_DEBUG_WINRM_UNSAFE", "")
-	emitWinRMCaptureRecord(11, "request", "bootstrap", "final_packet", nil, nil, 0, kerberosSOAPContentType, nil)
+	emitWinRMCaptureRecord(11, "request", "bootstrap", "final_packet", nil, nil, 0, soapXMLContentType, nil)
 	flushCaptureForTest(t)
 	encoded, err := os.ReadFile(filePath)
 	if err != nil {
@@ -143,7 +147,7 @@ func TestCaptureTightensExistingFilePermissions(t *testing.T) {
 	t.Setenv("OPSCTL_DEBUG_WINRM_CAPTURE_FILE", filePath)
 	t.Setenv("OPSCTL_DEBUG_WINRM_CAPTURE", "")
 	t.Setenv("OPSCTL_DEBUG_WINRM_UNSAFE", "")
-	emitWinRMCaptureRecord(10, "request", "plaintext", "final_packet", nil, nil, 0, kerberosSOAPContentType, nil)
+	emitWinRMCaptureRecord(10, "request", "plaintext", "final_packet", nil, nil, 0, soapXMLContentType, nil)
 	flushCaptureForTest(t)
 	info, err := os.Stat(filePath)
 	if err != nil {
@@ -155,16 +159,12 @@ func TestCaptureTightensExistingFilePermissions(t *testing.T) {
 }
 
 func TestParseCaptureGSSDetails(t *testing.T) {
-	context := &fixtureKerberosGSSContext{header: fixtureKerberosGSSHeader(), payload: fixtureKerberosGSSBody([]byte("cipher"))}
-	adapter, err := newKerberosGSSAdapter(context)
+	initiator, _ := newTestSecurityContextPair(t, 18, []byte("0123456789abcdef0123456789abcdef"), true)
+	framer, err := spnego.NewSessionMessageFramer(initiator, soapXMLContentType, 64)
 	if err != nil {
 		t.Fatal(err)
 	}
-	framer, err := newKerberosMessageFramer(64)
-	if err != nil {
-		t.Fatal(err)
-	}
-	contentType, body, err := framer.seal([]byte("<soap/>"), adapter)
+	contentType, body, err := framer.Seal([]byte("<soap/>"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +179,7 @@ func TestCaptureUnsafePayloadIsBoundedWithoutDuplication(t *testing.T) {
 	t.Setenv("OPSCTL_DEBUG_WINRM_CAPTURE_FILE", filePath)
 	t.Setenv("OPSCTL_DEBUG_WINRM_UNSAFE", "1")
 	payload := bytes.Repeat([]byte("x"), winrmCapturePayloadLimit+1024)
-	emitWinRMCaptureRecord(12, "response", "plaintext", "final_packet", payload, nil, 200, kerberosSOAPContentType, nil)
+	emitWinRMCaptureRecord(12, "response", "plaintext", "final_packet", payload, nil, 200, soapXMLContentType, nil)
 	flushCaptureForTest(t)
 
 	encoded, err := os.ReadFile(filePath)
@@ -291,7 +291,7 @@ func BenchmarkCaptureFile64KiB(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for b.Loop() {
-				emitWinRMCaptureRecord(1, "request", "plaintext", "final_packet", payload, request, 0, kerberosSOAPContentType, nil)
+				emitWinRMCaptureRecord(1, "request", "plaintext", "final_packet", payload, request, 0, soapXMLContentType, nil)
 			}
 			b.StopTimer()
 			flushCaptureForTest(b)

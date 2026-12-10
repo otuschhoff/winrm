@@ -15,7 +15,11 @@ import (
 	"github.com/otuschhoff/winrm/wsman"
 )
 
-const shellSCP = "scp"
+const (
+	shellSCP            = "scp"
+	shortHashDisplayLen = 12
+	minSCPOperands      = 2
+)
 
 type scpEndpoint struct {
 	remote bool
@@ -91,7 +95,7 @@ func parseRemoteSCPSpec(hostSpec, remotePath string) (scpEndpoint, error) {
 }
 
 func applySCPPositionalArgs(o *options, positional []string) error {
-	if len(positional) < 2 {
+	if len(positional) < minSCPOperands {
 		return errors.New("pscp requires at least one source and one target: pscp [options] source ... target")
 	}
 	endpoints := make([]scpEndpoint, 0, len(positional))
@@ -160,26 +164,22 @@ func runClientSCP(
 	client *winrm.Client,
 	o options,
 	stdout, stderr io.Writer,
-	interrupts *interruptHandler,
+	_ *interruptHandler,
 ) (int, error) {
-	opCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	if interrupts != nil {
-		interrupts.mu.Lock()
-		prev := interrupts.handle
-		interrupts.handle = cancel
-		interrupts.mu.Unlock()
-		defer interrupts.set(prev)
-	}
-
-	pool, err := psrp.OpenRunspacePool(opCtx, wsman.NewClient(client), psrp.PoolOptions{
+	pool, err := psrp.OpenRunspacePool(ctx, wsman.NewClient(client), psrp.PoolOptions{
 		ConfigurationName: o.configuration,
 	})
 	if err != nil {
+		if ctx.Err() != nil {
+			return exitCodeInterrupt, ctx.Err()
+		}
 		return exitCodeGeneral, withOperation("open PSRP session for pscp on "+o.host, "Could not open a PSRP RunspacePool for file transfer. Check the WinRM listener and permissions; see Details.", err)
 	}
-	code, runErr := runSCPTransfer(opCtx, pool, o, stdout, stderr)
+	code, runErr := runSCPTransfer(ctx, pool, o, stdout, stderr)
 	closeErr := withOperation("close PSRP runspace pool", "Could not close the remote PSRP RunspacePool.", pool.Close(context.WithoutCancel(ctx)))
+	if ctx.Err() != nil {
+		return exitCodeInterrupt, errors.Join(ctx.Err(), closeErr)
+	}
 	return code, errors.Join(runErr, closeErr)
 }
 
@@ -353,8 +353,8 @@ func reportSCPProgress(w io.Writer, name string, res *psrp.CopyResult) {
 		return
 	}
 	shortHash := res.SHA256
-	if len(shortHash) > 12 {
-		shortHash = shortHash[:12]
+	if len(shortHash) > shortHashDisplayLen {
+		shortHash = shortHash[:shortHashDisplayLen]
 	}
 	_, _ = fmt.Fprintf(w, "%-32s 100%% %s sha256:%s\n", name, formatByteCount(res.Bytes), shortHash)
 }

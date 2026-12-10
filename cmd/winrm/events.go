@@ -47,21 +47,16 @@ func runClientEvents(
 	client *winrm.Client,
 	o options,
 	stdout io.Writer,
-	interrupts *interruptHandler,
+	_ *interruptHandler,
 ) (int, error) {
-	evCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
-	if interrupts != nil {
-		interrupts.mu.Lock()
-		prev := interrupts.handle
-		interrupts.handle = cancel
-		interrupts.mu.Unlock()
-		defer interrupts.set(prev)
-	}
-
-	if err := tailWinRMEvents(evCtx, wsman.NewClient(client), o, stdout); err != nil {
+	if err := tailWinRMEvents(ctx, wsman.NewClient(client), o, stdout); err != nil {
+		if ctx.Err() != nil {
+			return exitCodeInterrupt, ctx.Err()
+		}
 		return exitCodeGeneral, withOperation("tail Windows Event Log on "+o.host, "Could not stream Windows Event Log records. Check the channel name, XPath filter, and permissions in Details.", err)
+	}
+	if ctx.Err() != nil {
+		return exitCodeInterrupt, ctx.Err()
 	}
 	return 0, nil
 }

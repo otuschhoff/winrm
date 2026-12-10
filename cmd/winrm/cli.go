@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -245,39 +244,6 @@ func registerFlagCompletions(cmd *cobra.Command) {
 			return choices, cobra.ShellCompDirectiveNoFileComp
 		})
 	}
-}
-
-func parseOptions(args []string, stderr io.Writer) (options, error) {
-	prog := "winrm"
-	if len(os.Args) > 0 {
-		prog = os.Args[0]
-	}
-	return parseOptionsForProgram(prog, args, stderr)
-}
-
-func parseOptionsForProgram(progName string, args []string, stderr io.Writer) (options, error) {
-	o := defaultOptions()
-	b := &flagBindings{explicitKeys: make(map[string]bool)}
-	defaultShell := defaultShellForProgram(progName)
-	var parsed options
-	cmd := newRootCommand(progName, &o, b, func(c *cobra.Command, positional []string) error {
-		var err error
-		parsed, err = resolveCommandOptions(c.Flags(), positional, o, b, defaultShell)
-		return err
-	})
-	cmd.SetOut(stderr)
-	cmd.SetErr(stderr)
-	cmd.SetArgs(normalizeLegacyFlags(args, cmd.Flags()))
-	if err := cmd.Execute(); err != nil {
-		return o, fmt.Errorf("parse flags: %w", err)
-	}
-	if b.helpShown {
-		if b.helpWriteErr != nil {
-			return o, withOperation("write help", "Could not display help. Check the stderr output destination.", b.helpWriteErr)
-		}
-		return o, pflag.ErrHelp
-	}
-	return parsed, nil
 }
 
 func resolveCommandOptions(flags *pflag.FlagSet, positional []string, o options, b *flagBindings, defaultShell string) (options, error) {

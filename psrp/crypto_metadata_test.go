@@ -139,6 +139,7 @@ func encryptReceivedPublicKey(t *testing.T, msgs []*Message, sessionKey []byte) 
 			t.Errorf("ParseRSAPublicKeyBlob: %v", err)
 			return "", false
 		}
+		//nolint:staticcheck // MS-PSRP §2.2.3.4 mandates RSAES-PKCS1-v1_5 for session key exchange.
 		cipherBE, err := rsa.EncryptPKCS1v15(rand.Reader, pub, sessionKey)
 		if err != nil {
 			t.Errorf("EncryptPKCS1v15: %v", err)

@@ -86,7 +86,7 @@ func TestFragmenterAndDefragmenterRoundTrip(t *testing.T) {
 	}
 
 	// Interleave fragments into concatenated chunks.
-	var wire1 []byte
+	wire1 := make([]byte, 0, len(fragsA[0])+len(fragsB[0])+len(fragsA[1])+len(fragsB[1]))
 	wire1 = append(wire1, fragsA[0]...)
 	wire1 = append(wire1, fragsB[0]...)
 	wire1 = append(wire1, fragsA[1]...)
@@ -96,7 +96,7 @@ func TestFragmenterAndDefragmenterRoundTrip(t *testing.T) {
 		t.Fatalf("partial Add() = %d msgs, %v", len(out1), err)
 	}
 
-	var wire2 []byte
+	wire2 := make([]byte, 0, len(fragsB[2])+len(fragsA[2])+len(fragsA[3]))
 	wire2 = append(wire2, fragsB[2]...)
 	wire2 = append(wire2, fragsA[2]...)
 	wire2 = append(wire2, fragsA[3]...)

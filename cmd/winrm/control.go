@@ -160,7 +160,11 @@ func prepareControlSocketPath(socketPath string) error {
 			return fmt.Errorf("create control socket directory: %w", err)
 		}
 	}
-	if _, err := os.Stat(socketPath); err == nil {
+	info, err := os.Lstat(socketPath)
+	if err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("control socket path %q must not be a symlink", socketPath)
+		}
 		if controlSocketAvailable(socketPath) {
 			return fmt.Errorf("control socket %q is already active", socketPath)
 		}
@@ -365,142 +369,112 @@ func (s *controlMasterServer) getOrOpenPSRPPool(ctx context.Context, cfgName str
 	return entry, nil
 }
 
-func (s *controlMasterServer) handlePSRPExec(msg controlMsg, dec *json.Decoder, send func(controlReply) error) {
+func (s *controlMasterServer) runControlExec(
+	dec *json.Decoder,
+	send func(controlReply) error,
+	fn func(ctx context.Context, stdinR *io.PipeReader, stdoutW, stderrW io.Writer, interrupts *interruptHandler) (int, error),
+) {
 	s.trackActive(1)
 	defer s.trackActive(-1)
 
 	execCtx, cancel := context.WithCancel(s.ctx)
 	defer cancel()
 
-	entry, err := s.getOrOpenPSRPPool(execCtx, msg.Configuration)
-	if err != nil {
-		_ = send(exitReply(exitCodeGeneral, err))
-		return
-	}
-
+	childInterrupts := &interruptHandler{handle: cancel}
 	stdinR, stdinW := io.Pipe()
 	go pumpControlClientInput(execCtx, dec, stdinW, func(context.Context) error {
-		cancel()
+		childInterrupts.dispatch()
 		return nil
 	}, cancel)
 
 	stdoutW := &controlStreamWriter{streamType: "stdout", send: send}
 	stderrW := &controlStreamWriter{streamType: "stderr", send: send}
-	// Serialize pipeline execution on a shared MaxRunspaces=1 pool so concurrent
-	// multiplexed clients do not race on the pool's WS-Man Receive / Defragmenter.
-	entry.mu.Lock()
-	code, runErr := runPSRPSession(execCtx, entry.pool, options{
-		host:          s.host,
-		shell:         shellPSRP,
-		configuration: msg.Configuration,
-		command:       msg.Command,
-		listCommands:  msg.ListCommands,
-		cmdletMode:    msg.CmdletMode,
-		rawOutput:     msg.RawOutput,
-		psrpParams:    msg.Params,
-		escapeChar:    "none",
-	}, stdinR, stdoutW, stderrW, nil)
-	entry.mu.Unlock()
+	code, runErr := fn(execCtx, stdinR, stdoutW, stderrW, childInterrupts)
 	_ = send(exitReply(code, runErr))
+}
+
+func (s *controlMasterServer) handlePSRPExec(msg controlMsg, dec *json.Decoder, send func(controlReply) error) {
+	s.runControlExec(dec, send, func(execCtx context.Context, stdinR *io.PipeReader, stdoutW, stderrW io.Writer, childInterrupts *interruptHandler) (int, error) {
+		entry, err := s.getOrOpenPSRPPool(execCtx, msg.Configuration)
+		if err != nil {
+			return exitCodeGeneral, err
+		}
+		// Serialize pipeline execution on a shared MaxRunspaces=1 pool so concurrent
+		// multiplexed clients do not race on the pool's WS-Man Receive / Defragmenter.
+		entry.mu.Lock()
+		defer entry.mu.Unlock()
+		return runPSRPSession(execCtx, entry.pool, options{
+			host:          s.host,
+			shell:         shellPSRP,
+			configuration: msg.Configuration,
+			command:       msg.Command,
+			listCommands:  msg.ListCommands,
+			cmdletMode:    msg.CmdletMode,
+			rawOutput:     msg.RawOutput,
+			psrpParams:    msg.Params,
+			escapeChar:    "none",
+		}, stdinR, stdoutW, stderrW, childInterrupts)
+	})
 }
 
 func (s *controlMasterServer) handleCIMExec(msg controlMsg, dec *json.Decoder, send func(controlReply) error) {
-	s.trackActive(1)
-	defer s.trackActive(-1)
-
-	execCtx, cancel := context.WithCancel(s.ctx)
-	defer cancel()
-
-	stdinR, stdinW := io.Pipe()
-	go pumpControlClientInput(execCtx, dec, stdinW, func(context.Context) error {
-		cancel()
-		return nil
-	}, cancel)
-
-	stdoutW := &controlStreamWriter{streamType: "stdout", send: send}
-	stderrW := &controlStreamWriter{streamType: "stderr", send: send}
-	code, runErr := runCIMSession(execCtx, cim.NewClient(wsman.NewClient(s.client)), options{
-		host:         s.host,
-		shell:        shellCIM,
-		command:      msg.Command,
-		psrpParams:   msg.Params,
-		cimNamespace: msg.CIMNamespace,
-		cimOp:        msg.CIMOp,
-		cimClass:     msg.CIMClass,
-		cimMethod:    msg.CIMMethod,
-		cimFormat:    msg.CIMFormat,
-		cimKeys:      msg.CIMKeys,
-		escapeChar:   "none",
-	}, stdinR, stdoutW, stderrW, nil)
-	_ = send(exitReply(code, runErr))
+	s.runControlExec(dec, send, func(execCtx context.Context, stdinR *io.PipeReader, stdoutW, stderrW io.Writer, childInterrupts *interruptHandler) (int, error) {
+		return runCIMSession(execCtx, cim.NewClient(wsman.NewClient(s.client)), options{
+			host:         s.host,
+			shell:        shellCIM,
+			command:      msg.Command,
+			psrpParams:   msg.Params,
+			cimNamespace: msg.CIMNamespace,
+			cimOp:        msg.CIMOp,
+			cimClass:     msg.CIMClass,
+			cimMethod:    msg.CIMMethod,
+			cimFormat:    msg.CIMFormat,
+			cimKeys:      msg.CIMKeys,
+			escapeChar:   "none",
+		}, stdinR, stdoutW, stderrW, childInterrupts)
+	})
 }
 
 func (s *controlMasterServer) handleEventsExec(msg controlMsg, dec *json.Decoder, send func(controlReply) error) {
-	s.trackActive(1)
-	defer s.trackActive(-1)
-
-	execCtx, cancel := context.WithCancel(s.ctx)
-	defer cancel()
-
-	_, stdinW := io.Pipe()
-	go pumpControlClientInput(execCtx, dec, stdinW, func(context.Context) error {
-		cancel()
-		return nil
-	}, cancel)
-
-	stdoutW := &controlStreamWriter{streamType: "stdout", send: send}
-	code, runErr := runClientEvents(execCtx, s.client, options{
-		host:               s.host,
-		shell:              shellEvents,
-		command:            msg.Command,
-		cimFormat:          msg.CIMFormat,
-		eventChannel:       msg.EventChannel,
-		eventXPath:         msg.EventXPath,
-		eventBookmarkFile:  msg.EventBookmarkFile,
-		eventContentFormat: msg.EventContentFormat,
-		eventLocale:        msg.EventLocale,
-		eventFromStart:     msg.EventFromStart,
-		eventOnce:          msg.EventOnce,
-		eventMaxEvents:     msg.EventMaxEvents,
-		eventMaxElements:   msg.EventMaxElements,
-	}, stdoutW, nil)
-	_ = send(exitReply(code, runErr))
+	s.runControlExec(dec, send, func(execCtx context.Context, _ *io.PipeReader, stdoutW, _ io.Writer, _ *interruptHandler) (int, error) {
+		return runClientEvents(execCtx, s.client, options{
+			host:               s.host,
+			shell:              shellEvents,
+			command:            msg.Command,
+			cimFormat:          msg.CIMFormat,
+			eventChannel:       msg.EventChannel,
+			eventXPath:         msg.EventXPath,
+			eventBookmarkFile:  msg.EventBookmarkFile,
+			eventContentFormat: msg.EventContentFormat,
+			eventLocale:        msg.EventLocale,
+			eventFromStart:     msg.EventFromStart,
+			eventOnce:          msg.EventOnce,
+			eventMaxEvents:     msg.EventMaxEvents,
+			eventMaxElements:   msg.EventMaxElements,
+		}, stdoutW, nil)
+	})
 }
 
 func (s *controlMasterServer) handleSCPExec(msg controlMsg, dec *json.Decoder, send func(controlReply) error) {
-	s.trackActive(1)
-	defer s.trackActive(-1)
-
-	execCtx, cancel := context.WithCancel(s.ctx)
-	defer cancel()
-
-	_, stdinW := io.Pipe()
-	go pumpControlClientInput(execCtx, dec, stdinW, func(context.Context) error {
-		cancel()
-		return nil
-	}, cancel)
-
-	stdoutW := &controlStreamWriter{streamType: "stdout", send: send}
-	stderrW := &controlStreamWriter{streamType: "stderr", send: send}
-	entry, err := s.getOrOpenPSRPPool(execCtx, msg.Configuration)
-	if err != nil {
-		_ = send(exitReply(exitCodeGeneral, err))
-		return
-	}
-	entry.mu.Lock()
-	code, runErr := runSCPTransfer(execCtx, entry.pool, options{
-		host:          s.host,
-		shell:         shellSCP,
-		configuration: msg.Configuration,
-		scpUpload:     msg.SCPUpload,
-		scpRecursive:  msg.SCPRecursive,
-		scpPreserve:   msg.SCPPreserve,
-		quiet:         msg.SCPQuiet,
-		scpSources:    msg.SCPSources,
-		scpDest:       msg.SCPDest,
-	}, stdoutW, stderrW)
-	entry.mu.Unlock()
-	_ = send(exitReply(code, runErr))
+	s.runControlExec(dec, send, func(execCtx context.Context, _ *io.PipeReader, stdoutW, stderrW io.Writer, _ *interruptHandler) (int, error) {
+		entry, err := s.getOrOpenPSRPPool(execCtx, msg.Configuration)
+		if err != nil {
+			return exitCodeGeneral, err
+		}
+		entry.mu.Lock()
+		defer entry.mu.Unlock()
+		return runSCPTransfer(execCtx, entry.pool, options{
+			host:          s.host,
+			shell:         shellSCP,
+			configuration: msg.Configuration,
+			scpUpload:     msg.SCPUpload,
+			scpRecursive:  msg.SCPRecursive,
+			scpPreserve:   msg.SCPPreserve,
+			quiet:         msg.SCPQuiet,
+			scpSources:    msg.SCPSources,
+			scpDest:       msg.SCPDest,
+		}, stdoutW, stderrW)
+	})
 }
 
 func pumpControlClientInput(
@@ -546,9 +520,7 @@ func (w *controlStreamWriter) Write(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
-	chunk := make([]byte, len(p))
-	copy(chunk, p)
-	if err := w.send(controlReply{Type: w.streamType, Data: chunk}); err != nil {
+	if err := w.send(controlReply{Type: w.streamType, Data: p}); err != nil {
 		return 0, err
 	}
 	return len(p), nil
@@ -670,13 +642,9 @@ func runViaControlSocket(
 	}
 
 	if interrupts != nil && interactiveInput(o, stdin) {
-		interrupts.mu.Lock()
-		previous := interrupts.handle
-		interrupts.handle = func() {
+		defer interrupts.push(func() {
 			_ = send(controlMsg{Type: "interrupt"})
-		}
-		interrupts.mu.Unlock()
-		defer interrupts.set(previous)
+		})()
 		stdin = terminalStreamInput(stdin)
 	}
 
@@ -696,9 +664,7 @@ func pumpLocalStdinToControl(stdin io.Reader, send func(controlMsg) error) {
 	for {
 		n, err := stdin.Read(buf)
 		if n > 0 {
-			chunk := make([]byte, n)
-			copy(chunk, buf[:n])
-			if sendErr := send(controlMsg{Type: "stdin", Data: chunk}); sendErr != nil {
+			if sendErr := send(controlMsg{Type: "stdin", Data: buf[:n]}); sendErr != nil {
 				return
 			}
 		}

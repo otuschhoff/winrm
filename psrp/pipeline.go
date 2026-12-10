@@ -432,6 +432,28 @@ func finalizePipelineResult(result *PipelineResult) (*PipelineResult, error) {
 	return result, nil
 }
 
+func enumPSObject(typeName, label string, val int32) *PSObject {
+	return &PSObject{
+		TypeNames: []string{typeName, "System.Enum", "System.ValueType", "System.Object"},
+		ToString:  label,
+		Value:     val,
+	}
+}
+
+const (
+	pipelineResultNone    int32 = 0
+	pipelineResultOutput  int32 = 2
+	apartmentStateUnknown int32 = 2
+)
+
+func pipelineResultEnum(val int32) *PSObject {
+	label := "None"
+	if val == pipelineResultOutput {
+		label = "Output"
+	}
+	return enumPSObject("System.Management.Automation.Runspaces.PipelineResultTypes", label, val)
+}
+
 func buildCreatePipelinePayload(cmds []Command) *PSObject {
 	cmdObjs := make([]any, 0, len(cmds))
 	for _, c := range cmds {
@@ -444,34 +466,42 @@ func buildCreatePipelinePayload(cmds []Command) *PSObject {
 				},
 			})
 		}
-		mergeErr := int32(0)
+		mergeErr := pipelineResultNone
 		if c.MergeError {
-			mergeErr = 2
+			mergeErr = pipelineResultOutput
 		}
 		cmdObjs = append(cmdObjs, &PSObject{
 			Extended: map[string]any{
-				"Cmd":        c.Name,
-				"IsScript":   c.IsScript,
-				"UseLocal":   false,
-				"MergeMy":    int32(0),
-				"MergeTo":    int32(0),
-				"MergeError": mergeErr,
-				"Args":       &PSObject{List: argObjs},
+				"Cmd":                  c.Name,
+				"IsScript":             c.IsScript,
+				"UseLocalScope":        false,
+				"MergeMyResult":        pipelineResultEnum(pipelineResultNone),
+				"MergeToResult":        pipelineResultEnum(pipelineResultNone),
+				"MergePreviousResults": pipelineResultEnum(pipelineResultNone),
+				"MergeError":           pipelineResultEnum(mergeErr),
+				"MergeWarning":         pipelineResultEnum(pipelineResultNone),
+				"MergeVerbose":         pipelineResultEnum(pipelineResultNone),
+				"MergeDebug":           pipelineResultEnum(pipelineResultNone),
+				"MergeInformation":     pipelineResultEnum(pipelineResultNone),
+				"Args":                 &PSObject{List: argObjs},
 			},
 		})
 	}
 	return &PSObject{
 		Extended: map[string]any{
-			"NoInput":  false,
-			"HostInfo": buildDefaultHostInfo(),
+			"NoInput":             false,
+			"ApartmentState":      enumPSObject("System.Threading.ApartmentState", "Unknown", apartmentStateUnknown),
+			"RemoteStreamOptions": enumPSObject("System.Management.Automation.RemoteStreamOptions", "0", 0),
+			"AddToHistory":        false,
+			"IsNested":            false,
+			"HostInfo":            buildDefaultHostInfo(),
 			"PowerShell": &PSObject{
 				Extended: map[string]any{
-					"Cmds":         &PSObject{List: cmdObjs},
-					"IsNested":     false,
-					"History":      nil,
-					"Redirect":     false,
-					"ExtraCmds":    &PSObject{},
-					"AddToHistory": false,
+					"Cmds":                         &PSObject{List: cmdObjs},
+					"IsNested":                     false,
+					"History":                      nil,
+					"RedirectShellErrorOutputPipe": true,
+					"ExtraCmds":                    &PSObject{List: []any{}},
 				},
 			},
 		},

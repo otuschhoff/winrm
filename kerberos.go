@@ -28,6 +28,8 @@ const (
 	kerberosStageUnwrap      = "unwrap"
 	kerberosStageHTTP        = "http"
 	kerberosStageSOAP        = "soap"
+	kerberosStageQueue       = "queue"
+	kerberosStageClose       = "close"
 )
 
 // Settings holds all the information necessary to configure the provider
@@ -108,7 +110,7 @@ func NewClientKerberosWithProxyFunc(settings *Settings, proxyfunc func(*http.Req
 // Transport initializes the underlying HTTP transport and Kerberos session for endpoint.
 func (c *ClientKerberos) Transport(endpoint *Endpoint) error {
 	if c.session != nil {
-		return errors.New("Kerberos transport is already initialized")
+		return errors.New("kerberos transport is already initialized")
 	}
 	if err := c.clientRequest.Transport(endpoint); err != nil {
 		return err
@@ -129,7 +131,7 @@ func (c *ClientKerberos) Post(clt *Client, request *soap.SoapMessage) (string, e
 // PostContext sends a Kerberos-authenticated request with cancellation support.
 func (c *ClientKerberos) PostContext(ctx context.Context, clt *Client, request *soap.SoapMessage) (string, error) {
 	if c.session == nil {
-		return "", &KerberosError{Stage: kerberosStageConfig, Err: errors.New("Kerberos transport is not initialized")}
+		return "", &KerberosError{Stage: kerberosStageConfig, Err: errors.New("kerberos transport is not initialized")}
 	}
 	return c.session.post(ctx, request.String(), clt.EnvelopeSize)
 }

@@ -26,12 +26,8 @@ func (p *RunspacePool) GetCommandMetadata(ctx context.Context, namePatterns []st
 	plID := NewGUID()
 	payload := &PSObject{
 		Extended: map[string]any{
-			"Name": &PSObject{List: patterns},
-			"CommandType": &PSObject{
-				TypeNames: []string{"System.Management.Automation.CommandTypes", "System.Enum", "System.ValueType", "System.Object"},
-				ToString:  "All",
-				Extended:  map[string]any{"value__": commandTypeAll},
-			},
+			"Name":         &PSObject{List: patterns},
+			"CommandType":  enumPSObject("System.Management.Automation.CommandTypes", "All", commandTypeAll),
 			"Namespace":    nil,
 			"ArgumentList": nil,
 		},

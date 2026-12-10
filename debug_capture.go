@@ -16,6 +16,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/otuschhoff/gokrb5/v9/gssapi"
 	"unicode/utf8"
 )
 
@@ -137,12 +139,6 @@ func FlushWinRMCapture(ctx context.Context) error {
 // capture queue was full.
 func WinRMCaptureDroppedRecords() uint64 {
 	return winrmCaptureSink.dropped.Load()
-}
-
-func flushWinRMCapture() error {
-	ctx, cancel := context.WithTimeout(context.Background(), winrmCaptureFlushTimeout)
-	defer cancel()
-	return FlushWinRMCapture(ctx)
 }
 
 type winrmCaptureGSSDetails struct {
@@ -282,23 +278,23 @@ func parseCaptureGSSDetails(payload []byte, contentType string) *winrmCaptureGSS
 		return nil
 	}
 	details := &winrmCaptureGSSDetails{Protocol: contentType}
-	metadata, stream, _, found := splitKerberosEncryptedBody(payload, []byte(kerberosMultipartStreamMarker), kerberosMultipartBoundary)
+	metadata, stream, _, found := splitEncryptedWinRMBody(payload)
 	if !found {
 		details.ParseError = "encrypted stream marker is missing"
 		return details
 	}
-	if len(stream) < kerberosGSSLengthPrefixSize {
+	if len(stream) < debugEncryptedLengthPrefixSize {
 		details.ParseError = "encrypted stream is missing security header length"
 		return details
 	}
-	headerLength := int(binary.LittleEndian.Uint32(stream[:kerberosGSSLengthPrefixSize]))
+	headerLength := int(binary.LittleEndian.Uint32(stream[:debugEncryptedLengthPrefixSize]))
 	details.SignatureLength = headerLength
-	if headerLength < kerberosGSSHeaderLength || kerberosGSSLengthPrefixSize+headerLength > len(stream) {
+	if headerLength < gssapi.HdrLen || debugEncryptedLengthPrefixSize+headerLength > len(stream) {
 		details.ParseError = fmt.Sprintf("invalid Kerberos security header length %d", headerLength)
 		return details
 	}
-	header := stream[kerberosGSSLengthPrefixSize : kerberosGSSLengthPrefixSize+headerLength]
-	details.SealedPayloadBytes = len(stream) - kerberosGSSLengthPrefixSize - headerLength
+	header := stream[debugEncryptedLengthPrefixSize : debugEncryptedLengthPrefixSize+headerLength]
+	details.SealedPayloadBytes = len(stream) - debugEncryptedLengthPrefixSize - headerLength
 	details.WrapTokenID = fmt.Sprintf("0x%02x%02x", header[0], header[1])
 	details.Flags = header[2]
 	details.EC = int(binary.BigEndian.Uint16(header[4:6]))

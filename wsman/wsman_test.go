@@ -133,8 +133,8 @@ func TestClientIdentify(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(captured, "wsmid:Identify") || strings.Contains(captured, "a:Action") {
-		t.Fatalf("Identify request should be headerless wsmid:Identify, got:\n%s", captured)
+	if !strings.Contains(captured, "wsmid:Identify") || !strings.Contains(captured, "<env:Header") || strings.Contains(captured, "a:Action") {
+		t.Fatalf("Identify request should have empty env:Header and wsmid:Identify without a:Action, got:\n%s", captured)
 	}
 	if id.ProductVendor != "Microsoft Corporation" || !strings.Contains(id.ProductVersion, "Stack: 3.0") || id.ProtocolVersion != soap.NS_WSMAN_DMTF {
 		t.Fatalf("unexpected Identity: %+v", id)

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"github.com/otuschhoff/gokrb5/v9/spnego"
 )
 
 var (
@@ -174,20 +176,41 @@ func formatDebugError(err error, unsafe bool) string {
 	return fmt.Sprintf("<redacted %T>", err)
 }
 
+const (
+	debugEncryptedBoundary         = "Encrypted Boundary"
+	debugEncryptedStreamHeader     = "Content-Type: application/octet-stream\r\n"
+	debugEncryptedLengthPrefixSize = 4
+)
+
 func looksLikeEncryptedWinRMPayload(body []byte) bool {
-	return bytes.Contains(body, []byte(kerberosEncryptedProtocol)) && bytes.Contains(body, []byte("application/octet-stream"))
+	return bytes.Contains(body, []byte(spnego.SessionEncryptedProtocol)) && bytes.Contains(body, []byte("application/octet-stream"))
+}
+
+func splitEncryptedWinRMBody(body []byte) ([]byte, []byte, bool, bool) {
+	metadata, stream, found := bytes.Cut(body, []byte(debugEncryptedStreamHeader))
+	if !found {
+		return nil, nil, false, false
+	}
+	terminalBoundary := []byte("--" + debugEncryptedBoundary + "--\r\n")
+	if bytes.HasSuffix(stream, terminalBoundary) {
+		return metadata, stream[:len(stream)-len(terminalBoundary)], true, true
+	}
+	if end := bytes.LastIndex(stream, terminalBoundary); end >= 0 {
+		return metadata, stream[:end], true, true
+	}
+	return metadata, stream, false, true
 }
 
 func summarizeEncryptedWinRMPayload(body []byte) string {
-	_, payload, hasClosingBoundary, found := splitKerberosEncryptedBody(body, []byte(kerberosStreamMarkerHeader), kerberosMultipartBoundary)
+	_, payload, hasClosingBoundary, found := splitEncryptedWinRMBody(body)
 	if !found {
 		return fmt.Sprintf("<encrypted-winrm-payload bytes=%d>", len(body))
 	}
-	if len(payload) < kerberosGSSLengthPrefixSize {
+	if len(payload) < debugEncryptedLengthPrefixSize {
 		return "<encrypted-winrm-payload truncated>"
 	}
-	headerLength := int(binary.LittleEndian.Uint32(payload[:kerberosGSSLengthPrefixSize]))
-	sealedLength := max(0, len(payload)-kerberosGSSLengthPrefixSize-headerLength)
+	headerLength := int(binary.LittleEndian.Uint32(payload[:debugEncryptedLengthPrefixSize]))
+	sealedLength := max(0, len(payload)-debugEncryptedLengthPrefixSize-headerLength)
 	return fmt.Sprintf("<encrypted-winrm-payload header-bytes=%d sealed-bytes=%d total-bytes=%d closing-boundary=%t>", headerLength, sealedLength, len(payload), hasClosingBoundary)
 }
 
