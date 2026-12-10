@@ -270,17 +270,25 @@ bin/winrm -S ~/.winrm/ctrl-%C.sock -O exit
 `winrm` also ships BusyBox-style symlink aliases so all protocols share `~/.winrm/config`,
 authentication, TLS/proxy settings, and `ControlMaster` multiplexing:
 
-- `pssh` / `psrp` → defaults to `-shell psrp` (native MS-PSRP interactive shell & cmdlets)
-- `cimsh` / `winrm-cim` → defaults to `-shell cim` (CIM/WMI queries, methods, and interactive REPL)
-- `winev` / `winrm-events` → defaults to `-shell events` (MS-EVEN6 Windows Event Log tailing with crash-safe bookmarks)
+- `pssh` / `psrp` → defaults to `--shell psrp` (native MS-PSRP interactive shell with remote `TabExpansion2` completion, cmdlets, and `--disconnect`/`--reconnect`/`--list-sessions`)
+- `pscp` / `wincp` → defaults to `--shell scp` (`scp`-compatible file & recursive directory copy over PSRP with SHA-256 verification: `-r`, `-p`, `-P`, `-B`, `-q`, `-S`)
+- `cimsh` / `winrm-cim` → defaults to `--shell cim` (CIM/WMI queries, methods, and interactive REPL)
+- `winev` / `winrm-events` → defaults to `--shell events` (MS-EVEN6 Windows Event Log tailing with crash-safe bookmarks)
 
 ```sh
+ln -s winrm bin/pssh
+ln -s winrm bin/pscp
 ln -s winrm bin/winev
 ln -s winrm bin/cimsh
+bin/pscp -r -p -P 5986 --https ./dist alex.rivera@win-host-47.example.com:'C:\Deploy\app'
+bin/pscp alex.rivera@win-host-47.example.com:'C:\Logs\app.log' ./app.log
+bin/pssh --disconnect alex.rivera@win-host-47.example.com
+bin/pssh --list-sessions alex.rivera@win-host-47.example.com
+bin/pssh --reconnect <shell-id> alex.rivera@win-host-47.example.com
 bin/winev alex.rivera@win-host-47.example.com \
-  -channel Security -xpath '*[System[(EventID=4624 or EventID=4625)]]' \
-  -bookmark-file ~/.winrm/security.bookmark.xml -format json
-bin/cimsh alex.rivera@win-host-47.example.com -op query -wql 'SELECT Name, State FROM Win32_Service'
+  --channel Security --xpath '*[System[(EventID=4624 or EventID=4625)]]' \
+  --bookmark-file ~/.winrm/security.bookmark.xml --format json
+bin/cimsh alex.rivera@win-host-47.example.com --op query 'SELECT Name, State FROM Win32_Service'
 ```
 
 ### Protocol Packages
@@ -289,7 +297,7 @@ All protocol packages build on `*winrm.Client` with zero additional external Go
 module dependencies:
 
 - `github.com/otuschhoff/winrm/wsman`: Core MS-WSMV / WS-Management (`Identify`, `Get`, `Put`, `Create`, `Delete`, `Invoke`, streaming `Enumerate`/`Pull`/`Release`).
-- `github.com/otuschhoff/winrm/psrp`: Native MS-PSRP v2.3 (`RunspacePool`, `Pipeline`, CLIXML, 7 PowerShell streams, `HostUI`, `SecureString` key exchange, `GetCommandMetadata`).
+- `github.com/otuschhoff/winrm/psrp`: Native MS-PSRP v2.3 (`RunspacePool`, `Pipeline`, CLIXML, 7 PowerShell streams, `HostUI`, `SecureString` key exchange, `GetCommandMetadata`, chunked SHA-256 file transfer, `Disconnect`/`Reconnect`/`Connect`/`EnumerateShells`, and `TabExpansion2` completion).
 - `github.com/otuschhoff/winrm/eventing`: MS-EVEN6 / WS-Eventing Pull subscriptions (`QueryList`, `<Event>`/`<RenderingInfo>`, `<BookmarkList>`, `AutoRenew`, heartbeats).
 - `github.com/otuschhoff/winrm/cimxml`: DMTF DSP0226/DSP0227/DSP0230 WS-CIM XML codec and `cim:"..."` struct unmarshaling.
 - `github.com/otuschhoff/winrm/cim`: High-level CIM/WMI client (`Get`/`Put`/`Create`/`Delete`/`Invoke`, `iter.Seq2` `Enumerate`/`Query`/`Associators`/`References`, generic `GetInto`/`QueryInto`/`EnumerateInto`, and Windows DSC LCM helpers).

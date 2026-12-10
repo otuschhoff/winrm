@@ -64,6 +64,8 @@ type flagBindings struct {
 	forceIPv4    bool
 	forceIPv6    bool
 	controlMast  bool
+	batchFlag    bool
+	scpLimit     int
 	optionSpecs  []string
 	envSpecs     []string
 	paramSpecs   []string
@@ -83,6 +85,8 @@ func defaultShellForProgram(progName string) string {
 		return shellCIM
 	case "winev", "winrm-events":
 		return shellEvents
+	case "pscp", "wincp", "winrm-scp":
+		return shellSCP
 	default:
 		return shellPowerShell
 	}
@@ -100,9 +104,13 @@ func defaultOptions() options {
 
 func newRootCommand(progName string, o *options, b *flagBindings, runFn func(cmd *cobra.Command, args []string) error) *cobra.Command {
 	defaultShell := defaultShellForProgram(progName)
+	useLine := "winrm [options] [user@]host [command [argument ...]]"
+	if defaultShell == shellSCP {
+		useLine = "pscp [options] source ... target"
+	}
 	cmd := &cobra.Command{
-		Use:           "winrm [options] [user@]host [command [argument ...]]",
-		Short:         "Run commands, PowerShell (PSRP), CIM/WMI, and Event Log streams over WinRM",
+		Use:           useLine,
+		Short:         "Run commands, PowerShell (PSRP), file copy (pscp), CIM/WMI, and Event Log streams over WinRM",
 		Args:          cobra.ArbitraryArgs,
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -144,15 +152,30 @@ func registerEventFlags(flags *pflag.FlagSet, o *options) {
 
 func registerCoreFlags(flags *pflag.FlagSet, o *options, b *flagBindings, defaultShell string) {
 	flags.StringVar(&o.host, "host", "", "destination hostname (legacy alternative to [user@]host)")
-	flags.StringVarP(&o.user, "user", "l", "", "login username; accepts user@REALM (defaults to destination user or local username)")
-	flags.IntVarP(&o.port, "port", "p", 0, "WinRM port (default 5985, or 5986 with --https)")
+	if defaultShell == shellSCP {
+		flags.StringVar(&o.user, "user", "", "login username; accepts user@REALM (defaults to destination user or local username)")
+		flags.IntVarP(&o.port, "port", "P", 0, "WinRM port (default 5985, or 5986 with --https)")
+		flags.BoolVarP(&o.scpPreserve, "preserve", "p", false, "preserve modification times of copied files (scp -p)")
+		flags.IntVarP(&b.scpLimit, "limit", "l", 0, "bandwidth limit in Kbit/s (accepted for scp compatibility)")
+	} else {
+		flags.StringVarP(&o.user, "user", "l", "", "login username; accepts user@REALM (defaults to destination user or local username)")
+		flags.IntVarP(&o.port, "port", "p", 0, "WinRM port (default 5985, or 5986 with --https)")
+		flags.BoolVar(&o.scpPreserve, "preserve", false, "preserve modification times of copied files (requires --shell scp or pscp)")
+	}
+	flags.BoolVarP(&o.scpRecursive, "recursive", "r", false, "recursively copy entire directories (requires --shell scp or pscp)")
+	flags.BoolVarP(&b.batchFlag, "batch", "B", false, "batch mode (disables interactive password prompts; scp -B)")
+	flags.BoolVarP(&o.scpCompress, "compress", "C", false, "enable compression (accepted as no-op for scp compatibility)")
 	flags.BoolVarP(&b.disableTTY, "disable-tty", "T", false, "disable pseudo-terminal allocation (WinRM always runs without a PTY)")
 	flags.BoolVarP(&b.requestTTY, "request-tty", "t", false, "request a pseudo-terminal (unsupported by WinRM)")
-	flags.StringVar(&o.shell, "shell", defaultShell, "shell mode: powershell, ps (alias), psrp, cim, events, or cmd")
+	flags.StringVar(&o.shell, "shell", defaultShell, "shell mode: powershell, ps (alias), psrp, cim, events, scp, or cmd")
 	flags.StringVar(&o.configuration, "configuration", "", "PSRP session configuration name (e.g. Microsoft.PowerShell, Microsoft.Exchange, or JEA endpoint)")
 	flags.StringVar(&o.path, "path", "", "WinRM HTTP endpoint path (default /wsman, e.g. /PowerShell for Exchange)")
 	flags.BoolVar(&o.listCommands, "list-commands", false, "list remote commands via PSRP GetCommandMetadata (requires --shell psrp)")
 	flags.BoolVar(&o.cmdletMode, "cmdlet", false, "invoke command as a structured PSRP cmdlet instead of a script (for JEA NoLanguage endpoints)")
+	flags.BoolVar(&o.psrpListSessions, "list-sessions", false, "list active and disconnected remote WS-Man/PSRP sessions (requires --shell psrp)")
+	flags.BoolVar(&o.psrpDisconnect, "disconnect", false, "disconnect PSRP session on exit instead of deleting it (prints ShellId)")
+	flags.StringVar(&o.psrpReconnect, "reconnect", "", "reconnect to a disconnected PSRP session by ShellId (requires --shell psrp)")
+	flags.DurationVar(&o.psrpDisconnectIdle, "disconnect-idle", 0, "idle timeout to request when disconnecting a PSRP session (e.g. 2h)")
 	flags.StringArrayVar(&b.paramSpecs, "param", nil, "parameter NAME=VALUE for PSRP --cmdlet or CIM --op invoke (repeatable)")
 	flags.BoolVar(&o.rawOutput, "raw", false, "disable automatic Out-String formatting for PSRP scripts")
 	flags.StringVar(&o.cimNamespace, "namespace", "", "CIM/WMI namespace (default root/cimv2, requires --shell cim or cimsh)")
@@ -209,7 +232,7 @@ func registerSessionAndControlFlags(flags *pflag.FlagSet, o *options, b *flagBin
 
 func registerFlagCompletions(cmd *cobra.Command) {
 	staticCompletions := map[string][]string{
-		"shell":           {shellPowerShell, shellPSAlias, shellPSRP, shellCIM, shellEvents, shellCmd},
+		"shell":           {shellPowerShell, shellPSAlias, shellPSRP, shellCIM, shellEvents, shellSCP, shellCmd},
 		"auth":            {authKerberos, authBasic, authCert},
 		"op":              {"query", "enumerate", "get", "invoke", "dsc-test", "dsc-status"},
 		"format":          {"text", "json", "xml"},
@@ -264,11 +287,15 @@ func resolveCommandOptions(flags *pflag.FlagSet, positional []string, o options,
 	if b.requestTTY {
 		return o, errors.New("-t is unsupported: WinRM does not provide a pseudo-terminal; use -T or omit -t")
 	}
-	if defaultShell == shellPSRP || defaultShell == shellCIM || defaultShell == shellEvents {
+	if defaultShell == shellPSRP || defaultShell == shellCIM || defaultShell == shellEvents || defaultShell == shellSCP {
 		b.explicitKeys["shell"] = true
 	}
 	recordExplicitFlags(flags, &o, b)
-	if err := applyPositionalArgs(&o, positional); err != nil {
+	if o.shell == shellSCP {
+		if err := applySCPPositionalArgs(&o, positional); err != nil {
+			return o, err
+		}
+	} else if err := applyPositionalArgs(&o, positional); err != nil {
 		return o, err
 	}
 	if err := applyConfigAndOptions(&o, b); err != nil {
@@ -296,6 +323,10 @@ func recordExplicitFlags(flags *pflag.FlagSet, o *options, b *flagBindings) {
 			b.explicitKeys[k] = true
 		}
 	})
+	if b.batchFlag {
+		o.batchMode = true
+		b.explicitKeys["batchmode"] = true
+	}
 	if b.forceIPv4 && !b.forceIPv6 {
 		o.addressFamily = addressFamilyInet
 		b.explicitKeys["addressfamily"] = true

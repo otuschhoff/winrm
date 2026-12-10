@@ -17,12 +17,15 @@ type RunspacePoolState int32
 
 // MS-PSRP RunspacePoolState values.
 const (
-	RunspacePoolBeforeOpen RunspacePoolState = 0
-	RunspacePoolOpening    RunspacePoolState = 1
-	RunspacePoolOpened     RunspacePoolState = 2
-	RunspacePoolClosed     RunspacePoolState = 3
-	RunspacePoolClosing    RunspacePoolState = 4
-	RunspacePoolBroken     RunspacePoolState = 5
+	RunspacePoolBeforeOpen    RunspacePoolState = 0
+	RunspacePoolOpening       RunspacePoolState = 1
+	RunspacePoolOpened        RunspacePoolState = 2
+	RunspacePoolClosed        RunspacePoolState = 3
+	RunspacePoolClosing       RunspacePoolState = 4
+	RunspacePoolBroken        RunspacePoolState = 5
+	RunspacePoolDisconnecting RunspacePoolState = 6
+	RunspacePoolDisconnected  RunspacePoolState = 7
+	RunspacePoolConnecting    RunspacePoolState = 8
 )
 
 const cleanupTimeout = 5 * time.Second
@@ -189,7 +192,8 @@ func (p *RunspacePool) waitUntilOpened(ctx context.Context) error {
 			return errors.New("PSRP runspace pool entered Broken state")
 		case RunspacePoolClosed:
 			return errors.New("PSRP runspace pool closed during open")
-		case RunspacePoolBeforeOpen, RunspacePoolOpening, RunspacePoolClosing:
+		case RunspacePoolBeforeOpen, RunspacePoolOpening, RunspacePoolClosing,
+			RunspacePoolDisconnecting, RunspacePoolDisconnected, RunspacePoolConnecting:
 			if res.Done {
 				return errors.New("PSRP shell ended before RunspacePool reached Opened state")
 			}

@@ -5,6 +5,29 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-10
+
+### Added
+
+- **PSRP Chunked File Transfer (`psrp` + `pscp` symlink):**
+  - Added `StatRemote`, `CopyToRemote`, `CopyFileToRemote`, `CopyDirToRemote`, `CopyFromRemote`, `CopyFileFromRemote`, and `CopyDirFromRemote` to `psrp.RunspacePool` with 32 KiB streaming chunks, end-to-end SHA-256 verification, atomic temp-file + rename commits, `PreserveTimes`, progress callbacks, and path-traversal guards.
+  - Added `pscp` / `wincp` / `winrm-scp` symlink mode (`--shell scp`) to `cmd/winrm` with `scp`-compatible flags (`-r`, `-p` preserve times, `-P` port, `-B` batch mode, `-C`, `-l`, `-q`, `-v`, `-i`, `-F`, `-o`, `-4`, `-6`, `-S`), `[user@]host:path` + `user@REALM@host:path` + bracketed IPv6 + Windows local drive disambiguation, and `ControlMaster` multiplexing over pooled PSRP sessions.
+- **PSRP Disconnected Sessions (`psrp` + `cmd/winrm`):**
+  - Added `(*RunspacePool).Disconnect`, `ReconnectRunspacePool`, `ConnectRunspacePool` (cross-client `SESSION_CAPABILITY` + `CONNECT_RUNSPACEPOOL`), and `EnumerateShells` for MS-WSMV/MS-PSRP v2.2+ session persistence.
+  - Wired `--list-sessions`, `--disconnect`, `--disconnect-idle`, and `--reconnect <shell-id>` into `cmd/winrm` / `pssh`.
+- **Remote `TabExpansion2` Completion (`psrp` + `pssh`):**
+  - Added `(*RunspacePool).Complete` and `ApplyCompletion` (with longest-common-prefix expansion) and integrated live `Tab` completion via `golang.org/x/term.NewTerminal` into the interactive `pssh` TTY REPL.
+- **Consolidated BusyBox-Style CLI (`cmd/winrm`) & Cobra Migration:**
+  - Consolidated `cmd/winrm-cim` and `cmd/winrm-events` into `cmd/winrm` (`--shell cim` / `cimsh` / `winrm-cim` with interactive REPL, `--shell events` / `winev` / `winrm-events` with atomic bookmark resume, and `pssh` / `psrp` with `Out-String -Stream`, masked `ReadLineAsSecureString`, `PromptForChoice`, `--path`, `--list-commands`, `--cmdlet`, `--param`, `--raw`, and piped stdin).
+  - Extended `ControlMaster` multiplexing to share connections across `cmd`, `powershell`, `psrp`, `cim`, `events`, and `scp` modes.
+  - Migrated `cmd/winrm` flag parsing and command dispatch to `github.com/spf13/cobra` + `github.com/spf13/pflag` with POSIX `--long` flags, legacy single-dash compatibility, dynamic flag completions, and built-in `winrm completion {bash,zsh,fish,powershell}`.
+- **Live Integration Test Suite (`internal/cliauth/live.go`, `{wsman,psrp,eventing,cim}/integration_test.go`):**
+  - Added env-gated (`WINRM_LIVE_INTEGRATION=1`) end-to-end integration tests across all protocol packages.
+
+### Removed
+
+- Removed standalone `cmd/winrm-cim` and `cmd/winrm-events` binaries (superseded by `cmd/winrm` symlink modes `cimsh` and `winev`).
+
 ## [0.3.0] - 2026-12-09
 
 ### Added
@@ -91,6 +114,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Initial publication of `github.com/otuschhoff/winrm` with pure-Go Kerberos/SPNEGO transport and diagnostics.
 
+[0.4.0]: https://github.com/otuschhoff/winrm/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/otuschhoff/winrm/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/otuschhoff/winrm/compare/v0.1.2...v0.2.0
 [0.1.2]: https://github.com/otuschhoff/winrm/compare/v0.1.1...v0.1.2

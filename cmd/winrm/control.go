@@ -50,6 +50,12 @@ type controlMsg struct {
 	EventOnce          bool              `json:"event_once,omitempty"`
 	EventMaxEvents     int               `json:"event_max_events,omitempty"`
 	EventMaxElements   int               `json:"event_max_elements,omitempty"`
+	SCPUpload          bool              `json:"scp_upload,omitempty"`
+	SCPRecursive       bool              `json:"scp_recursive,omitempty"`
+	SCPPreserve        bool              `json:"scp_preserve,omitempty"`
+	SCPQuiet           bool              `json:"scp_quiet,omitempty"`
+	SCPSources         []string          `json:"scp_sources,omitempty"`
+	SCPDest            string            `json:"scp_dest,omitempty"`
 	Env                map[string]string `json:"env,omitempty"`
 	WorkDir            string            `json:"workdir,omitempty"`
 	IdleTimeout        string            `json:"idle_timeout,omitempty"`
@@ -270,6 +276,8 @@ func (s *controlMasterServer) handleConn(conn net.Conn) {
 			s.handleCIMExec(msg, dec, send)
 		case shellEvents:
 			s.handleEventsExec(msg, dec, send)
+		case shellSCP:
+			s.handleSCPExec(msg, dec, send)
 		default:
 			s.handleExec(msg, dec, send)
 		}
@@ -462,6 +470,46 @@ func (s *controlMasterServer) handleEventsExec(msg controlMsg, dec *json.Decoder
 	_ = send(controlReply{Type: "exit", Code: code, Message: errMsg})
 }
 
+func (s *controlMasterServer) handleSCPExec(msg controlMsg, dec *json.Decoder, send func(controlReply) error) {
+	s.trackActive(1)
+	defer s.trackActive(-1)
+
+	execCtx, cancel := context.WithCancel(s.ctx)
+	defer cancel()
+
+	_, stdinW := io.Pipe()
+	go pumpControlClientInput(execCtx, dec, stdinW, func(context.Context) error {
+		cancel()
+		return nil
+	}, cancel)
+
+	stdoutW := &controlStreamWriter{streamType: "stdout", send: send}
+	stderrW := &controlStreamWriter{streamType: "stderr", send: send}
+	entry, err := s.getOrOpenPSRPPool(execCtx, msg.Configuration)
+	if err != nil {
+		_ = send(controlReply{Type: "exit", Code: exitCodeGeneral, Message: err.Error()})
+		return
+	}
+	entry.mu.Lock()
+	code, runErr := runSCPTransfer(execCtx, entry.pool, options{
+		host:          s.host,
+		shell:         shellSCP,
+		configuration: msg.Configuration,
+		scpUpload:     msg.SCPUpload,
+		scpRecursive:  msg.SCPRecursive,
+		scpPreserve:   msg.SCPPreserve,
+		quiet:         msg.SCPQuiet,
+		scpSources:    msg.SCPSources,
+		scpDest:       msg.SCPDest,
+	}, stdoutW, stderrW)
+	entry.mu.Unlock()
+	errMsg := ""
+	if runErr != nil {
+		errMsg = runErr.Error()
+	}
+	_ = send(controlReply{Type: "exit", Code: code, Message: errMsg})
+}
+
 func pumpControlClientInput(
 	ctx context.Context,
 	dec *json.Decoder,
@@ -587,9 +635,10 @@ func runViaControlSocket(
 	}
 
 	cmdStr := shellCommand(o)
-	if o.shell == shellPSRP || o.shell == shellCIM || o.shell == shellEvents {
+	if o.shell == shellPSRP || o.shell == shellCIM || o.shell == shellEvents || o.shell == shellSCP {
 		cmdStr = o.command
 	}
+	scpSources, scpDest := absolutizeLocalSCPPaths(o)
 	if err := send(controlMsg{
 		Type:               "exec",
 		Shell:              o.shell,
@@ -614,6 +663,12 @@ func runViaControlSocket(
 		EventOnce:          o.eventOnce,
 		EventMaxEvents:     o.eventMaxEvents,
 		EventMaxElements:   o.eventMaxElements,
+		SCPUpload:          o.scpUpload,
+		SCPRecursive:       o.scpRecursive,
+		SCPPreserve:        o.scpPreserve,
+		SCPQuiet:           o.quiet,
+		SCPSources:         scpSources,
+		SCPDest:            scpDest,
 		Env:                o.env,
 		WorkDir:            o.workDir,
 		IdleTimeout:        shellIdleTimeout(o),

@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/term"
 
@@ -19,7 +20,10 @@ import (
 	"github.com/otuschhoff/winrm/wsman"
 )
 
-const shellPSRP = "psrp"
+const (
+	shellPSRP          = "psrp"
+	tabCompleteTimeout = 3 * time.Second
+)
 
 type cliHostUI struct {
 	mu     sync.Mutex
@@ -157,16 +161,65 @@ func runClientPSRP(
 	stdout, stderr io.Writer,
 	interrupts *interruptHandler,
 ) (int, error) {
-	pool, err := psrp.OpenRunspacePool(ctx, wsman.NewClient(client), psrp.PoolOptions{
+	wsClient := wsman.NewClient(client)
+	if o.psrpListSessions {
+		return runPSRPListSessions(ctx, wsClient, stdout)
+	}
+	poolOpts := psrp.PoolOptions{
 		ConfigurationName: o.configuration,
 		Host:              newCLIHostUI(stdin, stdout, stderr),
-	})
+	}
+	pool, err := acquirePSRPPool(ctx, wsClient, o, poolOpts)
 	if err != nil {
 		return exitCodeGeneral, withOperation("open PSRP runspace pool on "+o.host, "Could not open a PSRP RunspacePool on "+o.host+". Check the WinRM listener, configuration name, and permissions; see Details.", err)
 	}
 	code, runErr := runPSRPSession(ctx, pool, o, stdin, stdout, stderr, interrupts)
-	closeErr := withOperation("close PSRP runspace pool", "Could not close the remote PSRP RunspacePool.", pool.Close(context.WithoutCancel(ctx)))
-	return code, errors.Join(runErr, closeErr)
+	cleanupErr := finalizePSRPPool(ctx, pool, o, stderr)
+	return code, errors.Join(runErr, cleanupErr)
+}
+
+func runPSRPListSessions(ctx context.Context, wsClient *wsman.Client, stdout io.Writer) (int, error) {
+	shells, err := psrp.EnumerateShells(ctx, wsClient, "")
+	if err != nil {
+		return exitCodeGeneral, withOperation("list PSRP sessions", "Could not enumerate remote WS-Man/PSRP shells.", err)
+	}
+	for _, s := range shells {
+		_, _ = fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\n", s.ShellID, s.State, s.Owner, s.ResourceURI)
+	}
+	return 0, nil
+}
+
+func acquirePSRPPool(ctx context.Context, wsClient *wsman.Client, o options, opts psrp.PoolOptions) (*psrp.RunspacePool, error) {
+	if o.psrpReconnect == "" {
+		pool, err := psrp.OpenRunspacePool(ctx, wsClient, opts)
+		if err != nil {
+			return nil, fmt.Errorf("open PSRP runspace pool: %w", err)
+		}
+		return pool, nil
+	}
+	pool, err := psrp.ReconnectRunspacePool(ctx, wsClient, o.psrpReconnect, opts)
+	if err == nil {
+		return pool, nil
+	}
+	pool, err = psrp.ConnectRunspacePool(ctx, wsClient, o.psrpReconnect, opts)
+	if err != nil {
+		return nil, fmt.Errorf("connect PSRP runspace pool: %w", err)
+	}
+	return pool, nil
+}
+
+func finalizePSRPPool(ctx context.Context, pool *psrp.RunspacePool, o options, stderr io.Writer) error {
+	if o.psrpDisconnect {
+		err := pool.Disconnect(context.WithoutCancel(ctx), o.psrpDisconnectIdle)
+		if err != nil {
+			return withOperation("disconnect PSRP runspace pool", "Could not disconnect the remote PSRP RunspacePool.", err)
+		}
+		if !o.quiet {
+			_, _ = fmt.Fprintf(stderr, "Disconnected PSRP session: %s\n", pool.ShellID())
+		}
+		return nil
+	}
+	return withOperation("close PSRP runspace pool", "Could not close the remote PSRP RunspacePool.", pool.Close(context.WithoutCancel(ctx)))
 }
 
 func runPSRPSession(
@@ -355,6 +408,11 @@ func runPSRPInteractive(
 	defer sessionCancel()
 
 	isTTY := interactiveInput(o, stdin)
+	if isTTY {
+		if f, ok := stdin.(*os.File); ok {
+			return runPSRPInteractiveTTY(sessionCtx, pool, o, f, stdout, stderr, interrupts)
+		}
+	}
 	reader := psrpInteractiveReader(o, stdin, isTTY, stderr, sessionCancel)
 	prompt := formatPSRPPrompt(o)
 	scanner := bufio.NewScanner(reader)
@@ -380,6 +438,100 @@ func runPSRPInteractive(
 		return exitCodeGeneral, withOperation("read PSRP stdin", "Could not read local stdin.", err)
 	}
 	return lastCode, nil
+}
+
+type termReadWriter struct {
+	io.Reader
+	io.Writer
+}
+
+func runPSRPInteractiveTTY(
+	ctx context.Context,
+	pool *psrp.RunspacePool,
+	o options,
+	ttyFile *os.File,
+	stdout, stderr io.Writer,
+	interrupts *interruptHandler,
+) (int, error) {
+	fd := int(ttyFile.Fd())
+	t := term.NewTerminal(termReadWriter{Reader: ttyFile, Writer: stdout}, formatPSRPPrompt(o))
+	t.AutoCompleteCallback = makePSRPTabCompleter(ctx, pool, t)
+	lastCode := 0
+	for ctx.Err() == nil {
+		line, done, err := readRawTerminalLine(fd, t)
+		if done {
+			break
+		}
+		if err != nil {
+			return exitCodeGeneral, withOperation("read PSRP terminal", "Could not read from the interactive terminal.", err)
+		}
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		if strings.EqualFold(trimmed, "exit") {
+			break
+		}
+		code, runErr := runPSRPPipeline(ctx, pool, o, trimmed, nil, stdout, stderr, interrupts)
+		lastCode = code
+		if runErr != nil {
+			_, _ = fmt.Fprintln(stderr, runErr.Error())
+		}
+	}
+	return lastCode, nil
+}
+
+func readRawTerminalLine(fd int, t *term.Terminal) (string, bool, error) {
+	oldState, err := term.MakeRaw(fd)
+	if err != nil {
+		return "", false, fmt.Errorf("enter raw terminal mode: %w", err)
+	}
+	line, readErr := t.ReadLine()
+	_ = term.Restore(fd, oldState)
+	if errors.Is(readErr, io.EOF) {
+		return "", true, nil
+	}
+	if readErr != nil {
+		return "", false, fmt.Errorf("read terminal line: %w", readErr)
+	}
+	return line, false, nil
+}
+
+func makePSRPTabCompleter(ctx context.Context, pool *psrp.RunspacePool, out io.Writer) func(line string, pos int, key rune) (string, int, bool) {
+	return func(line string, pos int, key rune) (string, int, bool) {
+		if key != '\t' || pool == nil {
+			return "", 0, false
+		}
+		tabCtx, cancel := context.WithTimeout(ctx, tabCompleteTimeout)
+		defer cancel()
+		res, err := pool.Complete(tabCtx, line, pos)
+		if err != nil || res == nil || len(res.Matches) == 0 {
+			return "", 0, false
+		}
+		updated, newPos, changed := psrp.ApplyCompletion(line, pos, res)
+		if len(res.Matches) > 1 {
+			printCompletionMatches(out, res.Matches)
+		}
+		if !changed {
+			return line, pos, true
+		}
+		return updated, newPos, true
+	}
+}
+
+func printCompletionMatches(out io.Writer, matches []psrp.CompletionMatch) {
+	if out == nil {
+		return
+	}
+	names := make([]string, 0, len(matches))
+	for _, m := range matches {
+		label := m.ListItemText
+		if label == "" {
+			label = m.CompletionText
+		}
+		names = append(names, label)
+	}
+	_, _ = fmt.Fprintf(out, "\n%s\n", strings.Join(names, "  "))
 }
 
 func psrpInteractiveReader(o options, stdin io.Reader, isTTY bool, stderr io.Writer, cancel context.CancelFunc) io.Reader {

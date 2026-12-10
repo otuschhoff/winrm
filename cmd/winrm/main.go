@@ -51,16 +51,19 @@ const (
 )
 
 // version is overridable at build time via -ldflags "-X main.version=...".
-var version = "0.3.0"
+var version = "0.4.0"
 
 type options struct {
 	host, user, auth, realm, krbConfig, ccache, passwordFile string
 	caFile, certFile, keyFile, keytab                        string
 	shell, command, identityHost, workDir, configFile        string
 	configuration, path                                      string
+	psrpReconnect                                            string
 	cimNamespace, cimOp, cimClass, cimMethod, cimFormat      string
 	eventChannel, eventXPath, eventBookmarkFile              string
 	eventContentFormat, eventLocale                          string
+	scpDest                                                  string
+	scpSources                                               []string
 	addressFamily, bindAddress, proxyURL, logFile            string
 	escapeChar, controlMaster, controlPath, controlPersist   string
 	controlCommand                                           string
@@ -74,8 +77,11 @@ type options struct {
 	https, useSSPI, batchMode, quiet, redirectNull           bool
 	showVersion, showConfig, noCommand                       bool
 	listCommands, cmdletMode, rawOutput                      bool
+	psrpListSessions, psrpDisconnect                         bool
+	scpRecursive, scpPreserve, scpCompress, scpUpload        bool
 	eventFromStart, eventOnce                                bool
 	timeout, connectTimeout, serverAliveInterval             time.Duration
+	psrpDisconnectIdle                                       time.Duration
 	eventExpires, eventHeartbeat, eventPullTimeout           time.Duration
 }
 
@@ -173,12 +179,25 @@ func validateShellModeOptions(o *options) error {
 	if err := validateCIMOptions(o); err != nil {
 		return err
 	}
-	return validateEventOptions(o)
+	if err := validateEventOptions(o); err != nil {
+		return err
+	}
+	return validateSCPOptions(o)
+}
+
+func validateSCPOptions(o *options) error {
+	if (o.scpRecursive || o.scpPreserve) && o.shell != shellSCP {
+		return errors.New("-r/--recursive and --preserve require -shell scp (or invoking via pscp symlink)")
+	}
+	return nil
 }
 
 func validatePSRPOptions(o *options) error {
-	if (o.listCommands || o.cmdletMode) && o.shell != shellPSRP {
-		return errors.New("-list-commands and -cmdlet require -shell psrp (or invoking via pssh/psrp symlink)")
+	if (o.listCommands || o.cmdletMode || o.psrpListSessions || o.psrpDisconnect || o.psrpReconnect != "" || o.psrpDisconnectIdle != 0) && o.shell != shellPSRP {
+		return errors.New("PSRP flags (--list-commands, --cmdlet, --list-sessions, --disconnect, --reconnect) require --shell psrp (or invoking via pssh/psrp symlink)")
+	}
+	if o.psrpDisconnectIdle < 0 {
+		return errors.New("--disconnect-idle must not be negative")
 	}
 	if len(o.psrpParams) > 0 && o.shell != shellPSRP && o.shell != shellCIM {
 		return errors.New("-param requires -shell psrp -cmdlet or -shell cim -op invoke")
@@ -369,8 +388,8 @@ func finalizeShellAndPort(o *options) error {
 	if o.shell == shellPSAlias {
 		o.shell = shellPowerShell
 	}
-	if o.shell != shellCmd && o.shell != shellPowerShell && o.shell != shellPSRP && o.shell != shellCIM && o.shell != shellEvents {
-		return errors.New("-shell must be cmd, powershell, ps, psrp, cim, or events")
+	if o.shell != shellCmd && o.shell != shellPowerShell && o.shell != shellPSRP && o.shell != shellCIM && o.shell != shellEvents && o.shell != shellSCP {
+		return errors.New("-shell must be cmd, powershell, ps, psrp, cim, events, or scp")
 	}
 	if o.port == 0 {
 		o.port = defaultWinRMHTTPPort
@@ -747,6 +766,8 @@ func runClientShell(ctx context.Context, client *winrm.Client, o options, stdin 
 		return runClientCIM(ctx, client, o, stdin, stdout, stderr, interrupts)
 	case shellEvents:
 		return runClientEvents(ctx, client, o, stdout, interrupts)
+	case shellSCP:
+		return runClientSCP(ctx, client, o, stdout, stderr, interrupts)
 	}
 	shell, err := client.CreateShellWithOptions(ctx, winrm.ShellOptions{
 		Env:              o.env,
