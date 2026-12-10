@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -189,6 +190,8 @@ func TestControlSocketMultiplexingEndToEnd(t *testing.T) {
 		body := string(bodyBytes)
 		w.Header().Set("Content-Type", "application/soap+xml;charset=UTF-8")
 		switch {
+		case strings.Contains(body, "Identify"):
+			_, _ = io.WriteString(w, `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:wsmid="http://schemas.dmtf.org/wbem/wsman/identity/1/wsmanidentity.xsd"><s:Body><wsmid:IdentifyResponse><wsmid:ProtocolVersion>http://schemas.dmtf.org/wbem/wsman/1/wsman.xsd</wsmid:ProtocolVersion><wsmid:ProductVendor>Microsoft Corporation</wsmid:ProductVendor><wsmid:ProductVersion>OS: 10.0</wsmid:ProductVersion></wsmid:IdentifyResponse></s:Body></s:Envelope>`)
 		case strings.Contains(body, "transfer/Create"):
 			mu.Lock()
 			lastShellCreateBody = body
@@ -277,5 +280,65 @@ func TestControlSocketMultiplexingEndToEnd(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("master did not exit after -O exit")
+	}
+}
+
+func TestControlMasterPreflightTimeoutAndErrorSummary(t *testing.T) {
+	// Server that stalls forever so ConnectTimeout triggers during -M -N preflight.
+	unblock := make(chan struct{})
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-unblock:
+		}
+	}))
+	defer func() {
+		close(unblock)
+		server.Close()
+	}()
+
+	caPath := filepath.Join(t.TempDir(), "ca.pem")
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+	if err := os.WriteFile(caPath, caPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hostPort := strings.TrimPrefix(server.URL, "https://")
+	host, port, _ := strings.Cut(hostPort, ":")
+	sockPath := filepath.Join(t.TempDir(), "ctrl-timeout.sock")
+	t.Setenv("WINRM_PASSWORD", "test-pass")
+
+	code, err := runWithResolver(
+		context.Background(),
+		[]string{
+			"-F", "none", "-M", "-N", "-S", sockPath,
+			"-o", "ConnectTimeout=200ms", "-timeout", "200ms",
+			"-auth", "basic", "-https", "-ca", caPath, "-p", port, "alice@" + host,
+		},
+		io.NopCloser(strings.NewReader("")), io.Discard, io.Discard,
+		func(context.Context, string) ([]string, error) { return []string{"example.com"}, nil },
+	)
+	if code == 0 || err == nil {
+		t.Fatalf("expected preflight timeout failure, got code=%d err=%v", code, err)
+	}
+	formatted := formatCLIError(err)
+	if !strings.Contains(formatted, "timed out") || !strings.Contains(formatted, "5985") {
+		t.Fatalf("expected actionable timeout summary, got: %q", formatted)
+	}
+	if _, statErr := os.Stat(sockPath); !os.IsNotExist(statErr) {
+		t.Fatalf("expected no zombie control socket after preflight timeout, statErr=%v", statErr)
+	}
+
+	// Verify typed timeout summary survives ControlMaster JSON reply encoding.
+	reply := exitReply(exitCodeGeneral, context.DeadlineExceeded)
+	var buf bytes.Buffer
+	if encErr := json.NewEncoder(&buf).Encode(reply); encErr != nil {
+		t.Fatal(encErr)
+	}
+	gotCode, gotErr := readControlReplies(json.NewDecoder(&buf), io.Discard, io.Discard)
+	if gotCode != exitCodeGeneral || gotErr == nil {
+		t.Fatalf("readControlReplies: code=%d err=%v", gotCode, gotErr)
+	}
+	if summary := formatCLIError(gotErr); !strings.Contains(summary, "timed out") {
+		t.Fatalf("control reply lost timeout summary: %q", summary)
 	}
 }

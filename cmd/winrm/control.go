@@ -70,7 +70,20 @@ type controlReply struct {
 	Active  int    `json:"active,omitempty"`
 	Data    []byte `json:"data,omitempty"`
 	Code    int    `json:"code,omitempty"`
+	Summary string `json:"summary,omitempty"`
 	Message string `json:"message,omitempty"`
+}
+
+func exitReply(code int, err error) controlReply {
+	if err == nil {
+		return controlReply{Type: "exit", Code: code}
+	}
+	return controlReply{
+		Type:    "exit",
+		Code:    code,
+		Summary: summarizeCLIError(err),
+		Message: err.Error(),
+	}
 }
 
 type pooledPSRP struct {
@@ -299,14 +312,14 @@ func (s *controlMasterServer) handleExec(msg controlMsg, dec *json.Decoder, send
 		IdleTimeout:      msg.IdleTimeout,
 	})
 	if err != nil {
-		_ = send(controlReply{Type: "exit", Code: exitCodeGeneral, Message: err.Error()})
+		_ = send(exitReply(exitCodeGeneral, err))
 		return
 	}
 	defer func() { _ = shell.Close() }()
 
 	cmd, err := shell.ExecuteWithContext(execCtx, msg.Command)
 	if err != nil {
-		_ = send(controlReply{Type: "exit", Code: exitCodeGeneral, Message: err.Error()})
+		_ = send(exitReply(exitCodeGeneral, err))
 		return
 	}
 
@@ -316,11 +329,7 @@ func (s *controlMasterServer) handleExec(msg controlMsg, dec *json.Decoder, send
 	stdoutW := &controlStreamWriter{streamType: "stdout", send: send}
 	stderrW := &controlStreamWriter{streamType: "stderr", send: send}
 	code, runErr := streamCommand(execCtx, cmd, stdinR, stdoutW, stderrW)
-	errMsg := ""
-	if runErr != nil {
-		errMsg = runErr.Error()
-	}
-	_ = send(controlReply{Type: "exit", Code: code, Message: errMsg})
+	_ = send(exitReply(code, runErr))
 }
 
 func (s *controlMasterServer) getOrOpenPSRPPool(ctx context.Context, cfgName string) (*pooledPSRP, error) {
@@ -365,7 +374,7 @@ func (s *controlMasterServer) handlePSRPExec(msg controlMsg, dec *json.Decoder, 
 
 	entry, err := s.getOrOpenPSRPPool(execCtx, msg.Configuration)
 	if err != nil {
-		_ = send(controlReply{Type: "exit", Code: exitCodeGeneral, Message: err.Error()})
+		_ = send(exitReply(exitCodeGeneral, err))
 		return
 	}
 
@@ -392,11 +401,7 @@ func (s *controlMasterServer) handlePSRPExec(msg controlMsg, dec *json.Decoder, 
 		escapeChar:    "none",
 	}, stdinR, stdoutW, stderrW, nil)
 	entry.mu.Unlock()
-	errMsg := ""
-	if runErr != nil {
-		errMsg = runErr.Error()
-	}
-	_ = send(controlReply{Type: "exit", Code: code, Message: errMsg})
+	_ = send(exitReply(code, runErr))
 }
 
 func (s *controlMasterServer) handleCIMExec(msg controlMsg, dec *json.Decoder, send func(controlReply) error) {
@@ -427,11 +432,7 @@ func (s *controlMasterServer) handleCIMExec(msg controlMsg, dec *json.Decoder, s
 		cimKeys:      msg.CIMKeys,
 		escapeChar:   "none",
 	}, stdinR, stdoutW, stderrW, nil)
-	errMsg := ""
-	if runErr != nil {
-		errMsg = runErr.Error()
-	}
-	_ = send(controlReply{Type: "exit", Code: code, Message: errMsg})
+	_ = send(exitReply(code, runErr))
 }
 
 func (s *controlMasterServer) handleEventsExec(msg controlMsg, dec *json.Decoder, send func(controlReply) error) {
@@ -463,11 +464,7 @@ func (s *controlMasterServer) handleEventsExec(msg controlMsg, dec *json.Decoder
 		eventMaxEvents:     msg.EventMaxEvents,
 		eventMaxElements:   msg.EventMaxElements,
 	}, stdoutW, nil)
-	errMsg := ""
-	if runErr != nil {
-		errMsg = runErr.Error()
-	}
-	_ = send(controlReply{Type: "exit", Code: code, Message: errMsg})
+	_ = send(exitReply(code, runErr))
 }
 
 func (s *controlMasterServer) handleSCPExec(msg controlMsg, dec *json.Decoder, send func(controlReply) error) {
@@ -487,7 +484,7 @@ func (s *controlMasterServer) handleSCPExec(msg controlMsg, dec *json.Decoder, s
 	stderrW := &controlStreamWriter{streamType: "stderr", send: send}
 	entry, err := s.getOrOpenPSRPPool(execCtx, msg.Configuration)
 	if err != nil {
-		_ = send(controlReply{Type: "exit", Code: exitCodeGeneral, Message: err.Error()})
+		_ = send(exitReply(exitCodeGeneral, err))
 		return
 	}
 	entry.mu.Lock()
@@ -503,11 +500,7 @@ func (s *controlMasterServer) handleSCPExec(msg controlMsg, dec *json.Decoder, s
 		scpDest:       msg.SCPDest,
 	}, stdoutW, stderrW)
 	entry.mu.Unlock()
-	errMsg := ""
-	if runErr != nil {
-		errMsg = runErr.Error()
-	}
-	_ = send(controlReply{Type: "exit", Code: code, Message: errMsg})
+	_ = send(exitReply(code, runErr))
 }
 
 func pumpControlClientInput(
@@ -732,12 +725,19 @@ func readControlReplies(dec *json.Decoder, stdout, stderr io.Writer) (int, error
 				return exitCodeGeneral, fmt.Errorf("write stderr: %w", err)
 			}
 		case "exit":
-			if reply.Message != "" {
-				return reply.Code, errors.New(reply.Message)
-			}
-			return reply.Code, nil
+			return reply.Code, controlReplyError(reply)
 		case "error":
-			return exitCodeGeneral, errors.New(reply.Message)
+			return exitCodeGeneral, controlReplyError(reply)
 		}
 	}
+}
+
+func controlReplyError(reply controlReply) error {
+	if reply.Message == "" {
+		return nil
+	}
+	if reply.Summary != "" {
+		return withOperation("control master", reply.Summary, errors.New(reply.Message))
+	}
+	return errors.New(reply.Message)
 }

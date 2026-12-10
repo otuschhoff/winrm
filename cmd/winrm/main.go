@@ -20,6 +20,7 @@ import (
 	"github.com/otuschhoff/winrm"
 	"github.com/otuschhoff/winrm/eventing"
 	"github.com/otuschhoff/winrm/internal/cliauth"
+	"github.com/otuschhoff/winrm/wsman"
 )
 
 const (
@@ -738,6 +739,11 @@ func dispatchClientSession(
 	if !startMaster {
 		return runClientShell(ctx, client, o, stdin, stdout, stderr, interrupts)
 	}
+	if o.noCommand {
+		if err := probeControlMasterTarget(ctx, client, o); err != nil {
+			return exitCodeGeneral, err
+		}
+	}
 	master, err := startControlMaster(ctx, client, o, socketPath)
 	if err != nil {
 		return exitCodeGeneral, err
@@ -756,6 +762,23 @@ func dispatchClientSession(
 		master.wait()
 	}
 	return code, sessionErr
+}
+
+func probeControlMasterTarget(ctx context.Context, client *winrm.Client, o options) error {
+	probeTimeout := o.connectTimeout
+	if probeTimeout <= 0 || (o.timeout > 0 && o.timeout < probeTimeout) {
+		probeTimeout = o.timeout
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	if _, err := wsman.NewClient(client).Identify(probeCtx); err != nil {
+		return withOperation(
+			"connect to "+o.host,
+			"Could not reach WinRM on "+o.host+". Check the host, port (-p 5985 vs 5986/--https), firewall, and credentials; see Details.",
+			err,
+		)
+	}
+	return nil
 }
 
 func runClientShell(ctx context.Context, client *winrm.Client, o options, stdin io.ReadCloser, stdout, stderr io.Writer, interrupts *interruptHandler) (int, error) {

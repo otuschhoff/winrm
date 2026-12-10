@@ -221,7 +221,7 @@ func systemErrorSummary(err error) string {
 	var network net.Error
 	switch {
 	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &network) && network.Timeout():
-		return "The operation timed out. Check network reachability and the server; increase -timeout if appropriate."
+		return "The operation timed out. Check network reachability, port (-p 5985 vs 5986/--https), and the server; increase -timeout if appropriate."
 	case errors.Is(err, syscall.ECONNREFUSED):
 		return "The connection was refused. Check the destination, -p, and whether the WinRM listener is running."
 	case errors.Is(err, syscall.EHOSTUNREACH), errors.Is(err, syscall.ENETUNREACH):
