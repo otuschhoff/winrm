@@ -225,7 +225,9 @@ func newKerberosCredentialClient(owner *ClientKerberos) (*client.Client, error) 
 		}
 		return krbClient, nil
 	}
-	krbClient, err := client.NewWithPassword(owner.Username, owner.Realm, owner.Password, cfg, authOpts...)
+	pw := []byte(owner.Password)
+	defer clear(pw)
+	krbClient, err := client.NewWithPassword(owner.Username, owner.Realm, pw, cfg, authOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("create Kerberos client with password: %w", err)
 	}

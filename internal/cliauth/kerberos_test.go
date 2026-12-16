@@ -22,7 +22,7 @@ func writeSyntheticCCache(t *testing.T, username, realm string) string {
 	now := time.Now().UTC()
 	kt := keytab.New()
 	krbtgtName := "krbtgt/" + realm
-	if err := kt.AddEntry(krbtgtName, realm, "krbtgt-secret-pass", now, 1, etypeid.AES256_CTS_HMAC_SHA1_96); err != nil {
+	if err := kt.AddEntry(krbtgtName, realm, []byte("krbtgt-secret-pass"), now, 1, etypeid.AES256_CTS_HMAC_SHA1_96); err != nil {
 		t.Fatalf("AddEntry: %v", err)
 	}
 	clientPN := types.NewPrincipalName(nametype.KRB_NT_PRINCIPAL, username)

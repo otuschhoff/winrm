@@ -35,8 +35,8 @@ func TestFormatCLIError(t *testing.T) {
 	}{
 		{"typed value", negotiate(failedPassword), rejectedCredentials},
 		{"typed pointer", negotiate(&failedPassword), rejectedCredentials},
-		{"structured chain", negotiate(krberror.Errorf(failedPassword, krberror.KDCError, "AS exchange failed")), rejectedCredentials},
-		{"legacy chain", negotiate(fmt.Errorf("could not acquire client credential: could not get valid TGT for client's realm: %v", krberror.Errorf(failedPassword, krberror.KDCError, "AS Exchange Error"))), rejectedCredentials},
+		{"structured chain", negotiate(krberror.Wrap(krberror.ErrKDC, failedPassword, "AS exchange failed")), rejectedCredentials},
+		{"legacy chain", negotiate(fmt.Errorf("could not acquire client credential: could not get valid TGT for client's realm: %v", krberror.Wrap(krberror.ErrKDC, failedPassword, "AS Exchange Error"))), rejectedCredentials},
 		{"wrapper details", fmt.Errorf("connect to windows.example.com: %w", negotiate(failedPassword)), rejectedCredentials},
 		{"wrapped kerberos error", fmt.Errorf("open remote shell: %w", &winrm.KerberosError{Stage: "soap", StatusCode: 500, Err: &winrm.SOAPFaultError{WSManCode: "5"}}), accessDenied},
 		{"wrapped operation error", fmt.Errorf("session failed: %w", withOperation("connect to windows.example.com", "", negotiate(failedPassword))), "connect to windows.example.com: " + rejectedCredentials},
