@@ -52,23 +52,39 @@ func TestBuildKerberosDecorator(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tr1 := BuildKerberosDecorator(KerberosOptions{
+	dec1, err := BuildKerberosDecorator(KerberosOptions{
 		User:      "alice@CORP.LOCAL",
 		Password:  "pw",
 		KrbConfig: krbPath,
 		SPNHost:   "win01.corp.local",
-	})().(*winrm.ClientKerberos)
+	})
+	if err != nil {
+		t.Fatalf("BuildKerberosDecorator (inline realm): %v", err)
+	}
+	tr1 := dec1().(*winrm.ClientKerberos)
 	if tr1.Username != "alice" || tr1.Realm != "CORP.LOCAL" || tr1.SPN != "HTTP/win01.corp.local" {
 		t.Fatalf("unexpected ClientKerberos (inline realm): %+v", tr1)
 	}
 
-	tr2 := BuildKerberosDecorator(KerberosOptions{
+	dec2, err := BuildKerberosDecorator(KerberosOptions{
 		User:      "bob",
 		KrbConfig: krbPath,
 		SPNHost:   "win02.example.com",
-	})().(*winrm.ClientKerberos)
+	})
+	if err != nil {
+		t.Fatalf("BuildKerberosDecorator (krb5.conf realm): %v", err)
+	}
+	tr2 := dec2().(*winrm.ClientKerberos)
 	if tr2.Username != "bob" || tr2.Realm != "EXAMPLE.COM" || tr2.SPN != "HTTP/win02.example.com" {
 		t.Fatalf("unexpected ClientKerberos (krb5.conf realm): %+v", tr2)
+	}
+
+	if _, err := BuildKerberosDecorator(KerberosOptions{
+		User:      "bob",
+		KrbConfig: filepath.Join(t.TempDir(), "missing-krb5.conf"),
+		SPNHost:   "win02.example.com",
+	}); err == nil {
+		t.Fatal("expected error when KrbConfig cannot be loaded and Realm is empty")
 	}
 }
 

@@ -309,6 +309,21 @@ func TestCopyLines(t *testing.T) {
 
 type errorWriter struct{ err error }
 
+func TestPrepareControlSocketPathRejectsNonSocket(t *testing.T) {
+	dir := t.TempDir()
+	regularFile := filepath.Join(dir, "not-a-socket")
+	if err := os.WriteFile(regularFile, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareControlSocketPath(regularFile); err == nil || !strings.Contains(err.Error(), "not a Unix socket") {
+		t.Fatalf("expected non-socket error, got %v", err)
+	}
+	// Ensure the regular file was not deleted.
+	if data, err := os.ReadFile(regularFile); err != nil || string(data) != "keep" {
+		t.Fatalf("regular file was modified or removed: err=%v data=%q", err, string(data))
+	}
+}
+
 func (w errorWriter) Write([]byte) (int, error) { return 0, w.err }
 
 type notificationWriter struct{ written chan string }

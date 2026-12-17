@@ -10,7 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -180,10 +180,6 @@ func debugSOAPPayload(direction, phase string, payload []byte) {
 	fmt.Fprintf(os.Stderr, "[DEBUG][WINRM-SOAP] %s.%s.payload=%s\n", direction, phase, formatter(payload))
 }
 
-func nextWinRMCaptureExchangeID() uint64 {
-	return winrmCaptureCounter.Add(1)
-}
-
 func cloneHTTPHeaders(headers http.Header, unsafe bool) http.Header {
 	if len(headers) == 0 {
 		return nil
@@ -210,7 +206,7 @@ func cloneHTTPHeadersBounded(headers http.Header, unsafe bool) (http.Header, boo
 	for key := range headers {
 		keys = append(keys, key)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	for _, key := range keys {
 		values := headers[key]
 		if count >= winrmCaptureHeaderCount || len(key) > remaining {

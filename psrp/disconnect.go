@@ -262,8 +262,12 @@ func ConnectRunspacePool(ctx context.Context, client *wsman.Client, shellID stri
 		state:      RunspacePoolConnecting,
 	}
 	if b64 := extractElementText(resp.Body, "connectResponseXml"); b64 != "" {
-		if raw, decErr := base64.StdEncoding.DecodeString(b64); decErr == nil {
-			_ = pool.processReceiveChunks(ctx, []receiveStreamChunk{{Name: "stdout", Data: raw}}, nil)
+		raw, decErr := base64.StdEncoding.DecodeString(b64)
+		if decErr != nil {
+			return nil, fmt.Errorf("decode PSRP connectResponseXml: %w", decErr)
+		}
+		if procErr := pool.processReceiveChunks(ctx, []receiveStreamChunk{{Name: psrpStreamStdout, Data: raw}}, nil); procErr != nil {
+			return nil, fmt.Errorf("process PSRP connectResponseXml: %w", procErr)
 		}
 	}
 	if pool.State() != RunspacePoolOpened {

@@ -8,7 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -242,7 +242,7 @@ func dumpHeaders(w io.Writer, id uint64, headers http.Header, unsafe bool) {
 	for key := range headers {
 		keys = append(keys, key)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	redacted := cloneHTTPHeaders(headers, unsafe)
 	for _, key := range keys {
 		debugPrintf(w, "[DEBUG][HTTP][%d] %s: %s\n", id, key, strings.Join(redacted[key], ", "))

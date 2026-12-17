@@ -156,14 +156,17 @@ func (p *RunspacePool) applyEncryptedSessionKey(data []byte) error {
 	}
 	// Windows CryptoAPI CryptEncrypt outputs PKCS#1 v1.5 ciphertext in little-endian order.
 	cipherBE := reverseBytes(encBytes)
+	defer clear(cipherBE)
 	plainKey, err := rsa.DecryptPKCS1v15(rand.Reader, priv, cipherBE) //nolint:staticcheck // MS-PSRP §3.1.5.2 mandates CryptoAPI RSA PKCS#1 v1.5 for ENCRYPTED_SESSION_KEY.
 	if err != nil {
 		return fmt.Errorf("decrypt PSRP session key: %w", err)
 	}
 	if len(plainKey) != aes256KeyLength {
+		clear(plainKey)
 		return fmt.Errorf("unexpected PSRP session key length %d, want %d", len(plainKey), aes256KeyLength)
 	}
 	p.mu.Lock()
+	clear(p.sessionKey)
 	p.sessionKey = plainKey
 	p.rsaKey = nil
 	p.mu.Unlock()
@@ -188,8 +191,11 @@ func (p *RunspacePool) EncryptSecureString(plaintext string) (SecureString, erro
 	if err != nil {
 		return SecureString{}, err
 	}
+	defer clear(key)
 	raw := encodeUTF16LE(plaintext)
+	defer clear(raw)
 	padded := pkcs7Pad(raw, aes.BlockSize)
+	defer clear(padded)
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return SecureString{}, fmt.Errorf("create AES cipher: %w", err)
@@ -207,6 +213,7 @@ func (p *RunspacePool) DecryptSecureString(s SecureString) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	defer clear(key)
 	ciphertext, err := base64.StdEncoding.DecodeString(s.EncryptedBase64)
 	if err != nil {
 		return "", fmt.Errorf("decode SecureString base64: %w", err)
@@ -219,6 +226,7 @@ func (p *RunspacePool) DecryptSecureString(s SecureString) (string, error) {
 		return "", fmt.Errorf("create AES cipher: %w", err)
 	}
 	plain := make([]byte, len(ciphertext))
+	defer clear(plain)
 	iv := make([]byte, aes.BlockSize)
 	cipher.NewCBCDecrypter(block, iv).CryptBlocks(plain, ciphertext)
 	unpadded, err := pkcs7Unpad(plain, aes.BlockSize)

@@ -178,24 +178,43 @@ func (e *Enumerator) Release(ctx context.Context) error {
 	return err
 }
 
+const (
+	elemEnumerate           = "Enumerate"
+	elemPull                = "Pull"
+	elemRelease             = "Release"
+	elemEnumerationContext  = "EnumerationContext"
+	elemItems               = "Items"
+	elemEndOfSequence       = "EndOfSequence"
+	elemMaxElements         = "MaxElements"
+	elemMaxCharacters       = "MaxCharacters"
+	elemOptimizeEnumeration = "OptimizeEnumeration"
+	elemFilter              = "Filter"
+	elemEnumerationMode     = "EnumerationMode"
+
+	maxEnumerationItems = 10000
+	maxEnumerationBytes = 16 << 20
+)
+
+func addNamespacedChild(parent *soap.Element, name string, ns soap.Namespace, content string) *soap.Element {
+	el := soap.CreateElement(name)
+	parent.AddChild(el)
+	ns.SetTo(el)
+	if content != "" {
+		el.SetContent(content)
+	}
+	return el
+}
+
 func buildEnumerateBody(opts EnumerateOptions, maxElements int) []byte {
-	root := soap.CreateElement("Enumerate")
+	root := soap.CreateElement(elemEnumerate)
 	soap.DOM_NS_ENUM.SetTo(root)
 
 	if opts.Optimize {
-		optEl := soap.CreateElement("OptimizeEnumeration")
-		root.AddChild(optEl)
-		soap.DOM_NS_WSMAN_DMTF.SetTo(optEl)
-
-		maxEl := soap.CreateElement("MaxElements")
-		root.AddChild(maxEl)
-		soap.DOM_NS_WSMAN_DMTF.SetTo(maxEl)
-		maxEl.SetContent(strconv.Itoa(maxElements))
+		addNamespacedChild(root, elemOptimizeEnumeration, soap.DOM_NS_WSMAN_DMTF, "")
+		addNamespacedChild(root, elemMaxElements, soap.DOM_NS_WSMAN_DMTF, strconv.Itoa(maxElements))
 	}
 	if opts.Filter != "" {
-		filterEl := soap.CreateElement("Filter")
-		root.AddChild(filterEl)
-		soap.DOM_NS_WSMAN_DMTF.SetTo(filterEl)
+		filterEl := addNamespacedChild(root, elemFilter, soap.DOM_NS_WSMAN_DMTF, "")
 		if opts.FilterDialect != "" {
 			filterEl.SetAttr("Dialect", opts.FilterDialect)
 		}
@@ -206,47 +225,31 @@ func buildEnumerateBody(opts EnumerateOptions, maxElements int) []byte {
 		}
 	}
 	if opts.EnumerationMode != "" {
-		modeEl := soap.CreateElement("EnumerationMode")
-		root.AddChild(modeEl)
-		soap.DOM_NS_WSMAN_DMTF.SetTo(modeEl)
-		modeEl.SetContent(opts.EnumerationMode)
+		addNamespacedChild(root, elemEnumerationMode, soap.DOM_NS_WSMAN_DMTF, opts.EnumerationMode)
 	}
 
 	return []byte(root.String())
 }
 
 func buildPullBody(enumContext string, maxElements, maxCharacters int) []byte {
-	root := soap.CreateElement("Pull")
+	root := soap.CreateElement(elemPull)
 	soap.DOM_NS_ENUM.SetTo(root)
 
-	ctxEl := soap.CreateElement("EnumerationContext")
-	root.AddChild(ctxEl)
-	soap.DOM_NS_ENUM.SetTo(ctxEl)
-	ctxEl.SetContent(enumContext)
-
+	addNamespacedChild(root, elemEnumerationContext, soap.DOM_NS_ENUM, enumContext)
 	if maxElements > 0 {
-		maxEl := soap.CreateElement("MaxElements")
-		root.AddChild(maxEl)
-		soap.DOM_NS_ENUM.SetTo(maxEl)
-		maxEl.SetContent(strconv.Itoa(maxElements))
+		addNamespacedChild(root, elemMaxElements, soap.DOM_NS_ENUM, strconv.Itoa(maxElements))
 	}
 	if maxCharacters > 0 {
-		chEl := soap.CreateElement("MaxCharacters")
-		root.AddChild(chEl)
-		soap.DOM_NS_ENUM.SetTo(chEl)
-		chEl.SetContent(strconv.Itoa(maxCharacters))
+		addNamespacedChild(root, elemMaxCharacters, soap.DOM_NS_ENUM, strconv.Itoa(maxCharacters))
 	}
 	return []byte(root.String())
 }
 
 func buildReleaseBody(enumContext string) []byte {
-	root := soap.CreateElement("Release")
+	root := soap.CreateElement(elemRelease)
 	soap.DOM_NS_ENUM.SetTo(root)
 
-	ctxEl := soap.CreateElement("EnumerationContext")
-	root.AddChild(ctxEl)
-	soap.DOM_NS_ENUM.SetTo(ctxEl)
-	ctxEl.SetContent(enumContext)
+	addNamespacedChild(root, elemEnumerationContext, soap.DOM_NS_ENUM, enumContext)
 	return []byte(root.String())
 }
 
@@ -259,6 +262,7 @@ type parsedEnumeration struct {
 type enumBodyParser struct {
 	raw        []byte
 	out        parsedEnumeration
+	totalBytes int
 	depth      int
 	inItems    bool
 	itemsDepth int
@@ -303,7 +307,9 @@ func (p *enumBodyParser) handleToken(tok xml.Token, before, after int64) error {
 			p.ctxBuf = append(p.ctxBuf, t...)
 		}
 	case xml.EndElement:
-		p.handleEnd(t, after)
+		if err := p.handleEnd(t, after); err != nil {
+			return err
+		}
 		if p.depth > 0 {
 			p.depth--
 		}
@@ -321,31 +327,40 @@ func (p *enumBodyParser) handleStart(start xml.StartElement, before int64) {
 		return
 	}
 	switch start.Name.Local {
-	case "EnumerationContext":
+	case elemEnumerationContext:
 		p.captureCtx = true
 		p.ctxBuf = p.ctxBuf[:0]
-	case "Items":
+	case elemItems:
 		p.inItems = true
 		p.itemsDepth = p.depth
-	case "EndOfSequence":
+	case elemEndOfSequence:
 		p.out.endOfSequence = true
 	}
 }
 
-func (p *enumBodyParser) handleEnd(end xml.EndElement, after int64) {
+func (p *enumBodyParser) handleEnd(end xml.EndElement, after int64) error {
 	if p.captureCtx {
 		p.out.enumContext = strings.TrimSpace(string(p.ctxBuf))
 		p.captureCtx = false
 	}
 	if p.itemDepth > 0 && p.depth == p.itemDepth {
 		if after > p.itemStart && p.itemStart >= 0 && int(after) <= len(p.raw) {
-			p.out.items = append(p.out.items, p.raw[p.itemStart:after:after])
+			if len(p.out.items) >= maxEnumerationItems {
+				return fmt.Errorf("WS-Enumeration response exceeds maximum item count %d", maxEnumerationItems)
+			}
+			item := p.raw[p.itemStart:after:after]
+			p.totalBytes += len(item)
+			if p.totalBytes > maxEnumerationBytes {
+				return fmt.Errorf("WS-Enumeration items exceed maximum size %d bytes", maxEnumerationBytes)
+			}
+			p.out.items = append(p.out.items, item)
 		}
 		p.itemDepth = 0
-		return
+		return nil
 	}
-	if p.inItems && p.depth == p.itemsDepth && end.Name.Local == "Items" {
+	if p.inItems && p.depth == p.itemsDepth && end.Name.Local == elemItems {
 		p.inItems = false
 		p.itemsDepth = 0
 	}
+	return nil
 }

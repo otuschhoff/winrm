@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/otuschhoff/winrm/soap"
 )
@@ -14,7 +15,29 @@ const (
 	uuidVersion4Bits   = 0x40
 	uuidVariantMask    = 0x3f
 	uuidVariantRFC4122 = 0x80
+
+	wsAddressingAnonymous = "http://schemas.xmlsoap.org/ws/2004/08/addressing/role/anonymous"
+	winShellResourceURI   = "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/cmd"
+	actionTransferCreate  = "http://schemas.xmlsoap.org/ws/2004/09/transfer/Create"
+	actionTransferDelete  = "http://schemas.xmlsoap.org/ws/2004/09/transfer/Delete"
+	actionShellCommand    = "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/Command"
+	actionShellReceive    = "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/Receive"
+	actionShellSend       = "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/Send"
+	actionShellSignal     = "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/Signal"
+	shellSignalPrefix     = "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/signal/"
+
+	shellOptionNoProfile   = "WINRS_NOPROFILE"
+	shellOptionCodepage    = "WINRS_CODEPAGE"
+	shellOptionConsoleMode = "WINRS_CONSOLEMODE_STDIN"
+	shellOptionSkipCmd     = "WINRS_SKIP_CMD_SHELL"
+	shellCodepageUTF8      = "65001"
+	shellInputStream       = "stdin"
+	shellOutputStreams     = "stdout stderr"
 )
+
+func wrapCDATA(s string) string {
+	return "<![CDATA[" + strings.ReplaceAll(s, "]]>", "]]]]><![CDATA[>") + "]]>"
+}
 
 func genUUID() string {
 	var b [16]byte
@@ -31,7 +54,7 @@ func defaultHeaders(message *soap.SoapMessage, url string, params *Parameters) *
 	return message.
 		Header().
 		To(url).
-		ReplyTo("http://schemas.xmlsoap.org/ws/2004/08/addressing/role/anonymous").
+		ReplyTo(wsAddressingAnonymous).
 		MaxEnvelopeSize(params.EnvelopeSize).
 		Id(genUUID()).
 		Locale(params.Locale).
@@ -48,7 +71,7 @@ type ShellOptions struct {
 	IdleTimeout string
 }
 
-// NewOpenShellRequest makes a new soap request
+// NewOpenShellRequest constructs a WS-Transfer Create request for a default WinRM shell.
 func NewOpenShellRequest(uri string, params *Parameters) *soap.SoapMessage {
 	return NewOpenShellRequestWithOptions(uri, params, ShellOptions{})
 }
@@ -62,17 +85,17 @@ func NewOpenShellRequestWithOptions(uri string, params *Parameters, opts ShellOp
 
 	message := soap.NewMessage()
 	defaultHeaders(message, uri, params).
-		Action("http://schemas.xmlsoap.org/ws/2004/09/transfer/Create").
-		ResourceURI("http://schemas.microsoft.com/wbem/wsman/1/windows/shell/cmd").
-		AddOption(soap.NewHeaderOption("WINRS_NOPROFILE", "FALSE")).
-		AddOption(soap.NewHeaderOption("WINRS_CODEPAGE", "65001")).
+		Action(actionTransferCreate).
+		ResourceURI(winShellResourceURI).
+		AddOption(soap.NewHeaderOption(shellOptionNoProfile, "FALSE")).
+		AddOption(soap.NewHeaderOption(shellOptionCodepage, shellCodepageUTF8)).
 		Build()
 
 	body := message.CreateBodyElement("Shell", soap.DOM_NS_WIN_SHELL)
 	input := message.CreateElement(body, "InputStreams", soap.DOM_NS_WIN_SHELL)
-	input.SetContent("stdin")
+	input.SetContent(shellInputStream)
 	output := message.CreateElement(body, "OutputStreams", soap.DOM_NS_WIN_SHELL)
-	output.SetContent("stdout stderr")
+	output.SetContent(shellOutputStreams)
 	if opts.IdleTimeout != "" {
 		idle := message.CreateElement(body, "IdleTimeOut", soap.DOM_NS_WIN_SHELL)
 		idle.SetContent(opts.IdleTimeout)
@@ -98,16 +121,16 @@ func NewOpenShellRequestWithOptions(uri string, params *Parameters, opts ShellOp
 	return message
 }
 
-// NewDeleteShellRequest ...
+// NewDeleteShellRequest constructs a WS-Transfer Delete request for shellID.
 func NewDeleteShellRequest(uri, shellID string, params *Parameters) *soap.SoapMessage {
 	if params == nil {
 		params = DefaultParameters
 	}
 	message := soap.NewMessage()
 	defaultHeaders(message, uri, params).
-		Action("http://schemas.xmlsoap.org/ws/2004/09/transfer/Delete").
+		Action(actionTransferDelete).
 		ShellId(shellID).
-		ResourceURI("http://schemas.microsoft.com/wbem/wsman/1/windows/shell/cmd").
+		ResourceURI(winShellResourceURI).
 		Build()
 
 	message.NewBody()
@@ -115,45 +138,43 @@ func NewDeleteShellRequest(uri, shellID string, params *Parameters) *soap.SoapMe
 	return message
 }
 
-// NewExecuteCommandRequest exec command on specific shellID
+// NewExecuteCommandRequest constructs a WinRM Command request for shellID.
 func NewExecuteCommandRequest(uri, shellID, command string, arguments []string, params *Parameters) *soap.SoapMessage {
 	if params == nil {
 		params = DefaultParameters
 	}
 	message := soap.NewMessage()
 	defaultHeaders(message, uri, params).
-		Action("http://schemas.microsoft.com/wbem/wsman/1/windows/shell/Command").
-		ResourceURI("http://schemas.microsoft.com/wbem/wsman/1/windows/shell/cmd").
+		Action(actionShellCommand).
+		ResourceURI(winShellResourceURI).
 		ShellId(shellID).
-		AddOption(soap.NewHeaderOption("WINRS_CONSOLEMODE_STDIN", "TRUE")).
-		AddOption(soap.NewHeaderOption("WINRS_SKIP_CMD_SHELL", "FALSE")).
+		AddOption(soap.NewHeaderOption(shellOptionConsoleMode, "TRUE")).
+		AddOption(soap.NewHeaderOption(shellOptionSkipCmd, "FALSE")).
 		Build()
 
 	body := message.CreateBodyElement("CommandLine", soap.DOM_NS_WIN_SHELL)
 
-	// ensure special characters like & don't mangle the request XML
-	command = "<![CDATA[" + command + "]]>"
+	// Wrap command and arguments in CDATA (escaping any embedded "]]>") so shell metacharacters are preserved.
 	commandElement := message.CreateElement(body, "Command", soap.DOM_NS_WIN_SHELL)
-	commandElement.SetContent(command)
+	commandElement.SetContent(wrapCDATA(command))
 
 	for _, arg := range arguments {
-		arg = "<![CDATA[" + arg + "]]>"
 		argumentsElement := message.CreateElement(body, "Arguments", soap.DOM_NS_WIN_SHELL)
-		argumentsElement.SetContent(arg)
+		argumentsElement.SetContent(wrapCDATA(arg))
 	}
 
 	return message
 }
 
-// NewGetOutputRequest NewGetOutputRequest
+// NewGetOutputRequest constructs a WinRM Receive request for the specified streams.
 func NewGetOutputRequest(uri, shellID, commandID, streams string, params *Parameters) *soap.SoapMessage {
 	if params == nil {
 		params = DefaultParameters
 	}
 	message := soap.NewMessage()
 	defaultHeaders(message, uri, params).
-		Action("http://schemas.microsoft.com/wbem/wsman/1/windows/shell/Receive").
-		ResourceURI("http://schemas.microsoft.com/wbem/wsman/1/windows/shell/cmd").
+		Action(actionShellReceive).
+		ResourceURI(winShellResourceURI).
 		ShellId(shellID).
 		Build()
 
@@ -165,7 +186,7 @@ func NewGetOutputRequest(uri, shellID, commandID, streams string, params *Parame
 	return message
 }
 
-// NewSendInputRequest NewSendInputRequest
+// NewSendInputRequest constructs a WinRM Send request for stdin data.
 func NewSendInputRequest(uri, shellID, commandID string, input []byte, eof bool, params *Parameters) *soap.SoapMessage {
 	if params == nil {
 		params = DefaultParameters
@@ -173,8 +194,8 @@ func NewSendInputRequest(uri, shellID, commandID string, input []byte, eof bool,
 	message := soap.NewMessage()
 
 	defaultHeaders(message, uri, params).
-		Action("http://schemas.microsoft.com/wbem/wsman/1/windows/shell/Send").
-		ResourceURI("http://schemas.microsoft.com/wbem/wsman/1/windows/shell/cmd").
+		Action(actionShellSend).
+		ResourceURI(winShellResourceURI).
 		ShellId(shellID).
 		Build()
 
@@ -182,7 +203,7 @@ func NewSendInputRequest(uri, shellID, commandID string, input []byte, eof bool,
 
 	send := message.CreateBodyElement("Send", soap.DOM_NS_WIN_SHELL)
 	streams := message.CreateElement(send, "Stream", soap.DOM_NS_WIN_SHELL)
-	streams.SetAttr("Name", "stdin")
+	streams.SetAttr("Name", shellInputStream)
 	streams.SetAttr("CommandId", commandID)
 	streams.SetContent(content)
 	if eof {
@@ -191,7 +212,7 @@ func NewSendInputRequest(uri, shellID, commandID string, input []byte, eof bool,
 	return message
 }
 
-// NewSignalRequest NewSignalRequest
+// NewSignalRequest constructs a WinRM Signal terminate request for commandID.
 func NewSignalRequest(uri string, shellID string, commandID string, params *Parameters) *soap.SoapMessage {
 	return newSignalRequest(uri, shellID, commandID, "terminate", params)
 }
@@ -208,15 +229,15 @@ func newSignalRequest(uri, shellID, commandID, signalCode string, params *Parame
 	message := soap.NewMessage()
 
 	defaultHeaders(message, uri, params).
-		Action("http://schemas.microsoft.com/wbem/wsman/1/windows/shell/Signal").
-		ResourceURI("http://schemas.microsoft.com/wbem/wsman/1/windows/shell/cmd").
+		Action(actionShellSignal).
+		ResourceURI(winShellResourceURI).
 		ShellId(shellID).
 		Build()
 
 	signal := message.CreateBodyElement("Signal", soap.DOM_NS_WIN_SHELL)
 	signal.SetAttr("CommandId", commandID)
 	code := message.CreateElement(signal, "Code", soap.DOM_NS_WIN_SHELL)
-	code.SetContent("http://schemas.microsoft.com/wbem/wsman/1/windows/shell/signal/" + signalCode)
+	code.SetContent(shellSignalPrefix + signalCode)
 
 	return message
 }

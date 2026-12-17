@@ -175,6 +175,9 @@ func prepareControlSocketPath(socketPath string) error {
 		if info.Mode()&os.ModeSymlink != 0 {
 			return fmt.Errorf("control socket path %q must not be a symlink", socketPath)
 		}
+		if info.Mode()&os.ModeSocket == 0 {
+			return fmt.Errorf("control socket path %q exists and is not a Unix socket", socketPath)
+		}
 		if controlSocketAvailable(socketPath) {
 			return fmt.Errorf("control socket %q is already active", socketPath)
 		}

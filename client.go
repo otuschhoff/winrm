@@ -160,6 +160,10 @@ type contextTransporter interface {
 	PostContext(context.Context, *Client, *soap.SoapMessage) (string, error)
 }
 
+type payloadTransporter interface {
+	postPayloadContext(context.Context, *Client, string) (string, error)
+}
+
 type closeTransporter interface {
 	Close() error
 }
@@ -175,10 +179,9 @@ func (c *Client) DoSOAP(ctx context.Context, request *soap.SoapMessage) (string,
 	if request == nil {
 		return "", errors.New("SOAP request is required")
 	}
-	if c.EnvelopeSize > 0 {
-		if requestSize := len(request.String()); requestSize > c.EnvelopeSize {
-			return "", fmt.Errorf("SOAP request size %d exceeds envelope size %d", requestSize, c.EnvelopeSize)
-		}
+	payload := request.String()
+	if c.EnvelopeSize > 0 && len(payload) > c.EnvelopeSize {
+		return "", fmt.Errorf("SOAP request size %d exceeds envelope size %d", len(payload), c.EnvelopeSize)
 	}
 	operationContext, finishOperation, err := c.beginOperation(ctx)
 	if err != nil {
@@ -186,7 +189,7 @@ func (c *Client) DoSOAP(ctx context.Context, request *soap.SoapMessage) (string,
 	}
 	defer finishOperation()
 
-	response, err := c.sendRequestContext(operationContext, request)
+	response, err := c.sendPayloadContext(operationContext, request, payload)
 	if err != nil {
 		if responseError, ok := errors.AsType[*httpResponseError](err); ok {
 			if fault, faultErr := parseSOAPFaultResponse(responseError.body); faultErr == nil {
@@ -203,6 +206,13 @@ func (c *Client) sendRequestContext(ctx context.Context, request *soap.SoapMessa
 		return transport.PostContext(ctx, c, request)
 	}
 	return c.http.Post(c, request)
+}
+
+func (c *Client) sendPayloadContext(ctx context.Context, request *soap.SoapMessage, payload string) (string, error) {
+	if transport, ok := c.http.(payloadTransporter); ok {
+		return transport.postPayloadContext(ctx, c, payload)
+	}
+	return c.sendRequestContext(ctx, request)
 }
 
 // Close releases resources held by transports that require explicit cleanup.
@@ -339,9 +349,6 @@ func (c *Client) registerCommand(command *Command) error {
 	if c.lifecycleState == clientClosed {
 		return errors.New("WinRM client is closed")
 	}
-	if c.activeCommands == nil {
-		c.activeCommands = make(map[*Command]struct{})
-	}
 	c.activeCommands[command] = struct{}{}
 	return nil
 }
@@ -414,7 +421,7 @@ func (c *Client) RunPSWithContextWithString(ctx context.Context, command string,
 
 	// Let's check if we actually created a command
 	if command == "" {
-		return "", "", 1, errors.New("cannot encode the given command")
+		return "", "", defaultErrorExitCode, errors.New("cannot encode the given command")
 	}
 
 	// Specify powershell.exe to run encoded command
@@ -425,15 +432,10 @@ func (c *Client) RunPSWithContextWithString(ctx context.Context, command string,
 // runs commands in cmd.exe
 func (c *Client) RunPSWithContext(ctx context.Context, command string) (string, string, int, error) {
 	command = Powershell(command)
-
-	// Let's check if we actually created a command
 	if command == "" {
-		return "", "", 1, errors.New("cannot encode the given command")
+		return "", "", defaultErrorExitCode, errors.New("cannot encode the given command")
 	}
-
-	var outWriter, errWriter bytes.Buffer
-	exitCode, err := c.RunWithContextWithInput(ctx, command, &outWriter, &errWriter, nil)
-	return outWriter.String(), errWriter.String(), exitCode, err
+	return c.RunCmdWithContext(ctx, command)
 }
 
 // RunWithInput will run command on the the remote host, writing the process stdout and stderr to
@@ -448,26 +450,21 @@ func (c *Client) RunWithInput(command string, stdout, stderr io.Writer, stdin io
 	return c.RunWithContextWithInput(context.Background(), command, stdout, stderr, stdin)
 }
 
-// RunWithContextWithInput will run command on the the remote host, writing the process stdout and stderr to
-// the given writers, and injecting the process stdin with the stdin reader.
-// If the context is canceled, the command on the remote machine is canceled.
-// Warning stdin (not stdout/stderr) are bufferized, which means reading only one byte in stdin will
-// send a winrm http packet to the remote host. If stdin is a pipe, it might be better for
-// performance reasons to buffer it.
-// A stdin reader that can block indefinitely should implement io.Closer so cancellation can interrupt its Read.
-// If stdin is nil, this is equivalent to c.RunWithContext()
-const outputStreamCount = 2
+const (
+	outputStreamCount    = 2
+	defaultErrorExitCode = 1
+)
 
 // RunWithContextWithInput executes command on a temporary shell with context cancellation,
 // streaming stdout/stderr to the provided writers and reading stdin from stdin.
 func (c *Client) RunWithContextWithInput(ctx context.Context, command string, stdout, stderr io.Writer, stdin io.Reader) (int, error) {
 	shell, err := c.CreateShellWithContext(ctx)
 	if err != nil {
-		return 1, err
+		return defaultErrorExitCode, err
 	}
 	cmd, err := shell.executeWithContext(ctx, command, stdin == nil)
 	if err != nil {
-		return 1, errors.Join(err, shell.Close())
+		return defaultErrorExitCode, errors.Join(err, shell.Close())
 	}
 
 	inputDone, inputFinished, inputErr := startCommandInput(ctx, cmd, stdin)

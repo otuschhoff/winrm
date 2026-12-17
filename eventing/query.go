@@ -37,6 +37,13 @@ type Query struct {
 	Suppress []string
 }
 
+const (
+	elemQueryList = "QueryList"
+	elemQuery     = "Query"
+	elemSelect    = "Select"
+	elemSuppress  = "Suppress"
+)
+
 // BuildQueryList renders one or more Query definitions into an MS-EVEN6
 // <QueryList> XML document with proper XML attribute and text escaping.
 func BuildQueryList(queries []Query) (string, error) {
@@ -45,13 +52,13 @@ func BuildQueryList(queries []Query) (string, error) {
 	}
 
 	var buf bytes.Buffer
-	buf.WriteString("<QueryList>")
+	buf.WriteString("<" + elemQueryList + ">")
 	for i, q := range queries {
 		path := strings.TrimSpace(q.Path)
 		if path == "" {
 			return "", fmt.Errorf("event query %d: Path is required", i)
 		}
-		buf.WriteString(`<Query Id="`)
+		buf.WriteString(`<` + elemQuery + ` Id="`)
 		buf.WriteString(strconv.Itoa(i))
 		buf.WriteString(`" Path="`)
 		if err := xml.EscapeText(&buf, []byte(path)); err != nil {
@@ -63,15 +70,15 @@ func BuildQueryList(queries []Query) (string, error) {
 		if len(selectors) == 0 {
 			selectors = []string{"*"}
 		}
-		if err := writeQueryClauses(&buf, "Select", path, selectors); err != nil {
+		if err := writeQueryClauses(&buf, elemSelect, path, selectors); err != nil {
 			return "", err
 		}
-		if err := writeQueryClauses(&buf, "Suppress", path, q.Suppress); err != nil {
+		if err := writeQueryClauses(&buf, elemSuppress, path, q.Suppress); err != nil {
 			return "", err
 		}
-		buf.WriteString("</Query>")
+		buf.WriteString("</" + elemQuery + ">")
 	}
-	buf.WriteString("</QueryList>")
+	buf.WriteString("</" + elemQueryList + ">")
 	return buf.String(), nil
 }
 

@@ -3,6 +3,7 @@ package winrm
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -248,8 +249,9 @@ func (c *Command) initSignalGate() {
 }
 
 const (
-	commandEOFExitCode  = 16001
-	binarySearchDivisor = 2
+	commandEOFExitCode = 16001
+	base64InputBlock   = 3
+	base64OutputBlock  = 4
 )
 
 func (c *Command) closeOutputPipes(err error) {
@@ -297,7 +299,7 @@ func (c *Command) slurpAllOutput() (bool, error) {
 		return true, err
 	}
 
-	request := NewGetOutputRequest(c.client.url, c.shell.id, c.id, "stdout stderr", &c.client.Parameters)
+	request := NewGetOutputRequest(c.client.url, c.shell.id, c.id, shellOutputStreams, &c.client.Parameters)
 	defer request.Free()
 
 	response, err := c.client.sendRequestContext(c.ctx, request)
@@ -335,12 +337,12 @@ func (c *Command) sendInput(data []byte, eof bool) error {
 
 	request := NewSendInputRequest(c.client.url, c.shell.id, c.id, data, eof, &c.client.Parameters)
 	defer request.Free()
-	requestSize := len(request.String())
-	if requestSize > c.client.EnvelopeSize {
-		return fmt.Errorf("command input request size %d exceeds envelope size %d", requestSize, c.client.EnvelopeSize)
+	payload := request.String()
+	if len(payload) > c.client.EnvelopeSize {
+		return fmt.Errorf("command input request size %d exceeds envelope size %d", len(payload), c.client.EnvelopeSize)
 	}
 
-	_, err := c.client.sendRequestContext(c.ctx, request)
+	_, err := c.client.sendPayloadContext(c.ctx, request, payload)
 	return err
 }
 
@@ -428,30 +430,28 @@ func (w *commandWriter) maxInputChunkSize(data []byte, eof bool) (int, error) {
 	if limit <= 0 {
 		return 0, errors.New("envelope size is too small for command input")
 	}
-	best := 0
-	for low, high := 1, len(data); low <= high; {
-		candidate := low + (high-low)/binarySearchDivisor
-		request := NewSendInputRequest(
-			w.client.url,
-			w.shell.id,
-			w.id,
-			data[:candidate],
-			eof && candidate == len(data),
-			&w.client.Parameters,
-		)
-		requestSize := len(request.String())
-		request.Free()
-		if requestSize <= limit {
-			best = candidate
-			low = candidate + 1
-		} else {
-			high = candidate - 1
-		}
+	// Measure with a 1-byte payload (4 base64 chars) so the non-self-closing <rsp:Stream>...</rsp:Stream> overhead is exact.
+	var sample [1]byte
+	sampleReq := NewSendInputRequest(w.client.url, w.shell.id, w.id, sample[:], eof, &w.client.Parameters)
+	overhead := len(sampleReq.String()) - base64OutputBlock
+	sampleReq.Free()
+
+	if overhead+base64.StdEncoding.EncodedLen(len(data)) <= limit {
+		return len(data), nil
 	}
-	if best == 0 {
+
+	// Non-final chunk omits End="true"; measure exact non-EOF overhead if eof was true.
+	if eof {
+		nonEOFReq := NewSendInputRequest(w.client.url, w.shell.id, w.id, sample[:], false, &w.client.Parameters)
+		overhead = len(nonEOFReq.String()) - base64OutputBlock
+		nonEOFReq.Free()
+	}
+	avail := limit - overhead
+	maxBytes := (avail / base64OutputBlock) * base64InputBlock
+	if maxBytes <= 0 {
 		return 0, fmt.Errorf("envelope size %d is too small for command input metadata", limit)
 	}
-	return best, nil
+	return min(len(data), maxBytes), nil
 }
 
 // Write data to this Pipe and mark EOF

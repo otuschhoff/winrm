@@ -5,6 +5,30 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.2] - 2026-12-17
+
+### Changed
+
+- **Performance & allocation reductions:**
+  - Reused `*http.Client` on `clientRequest` / `ClientAuthRequest` instead of allocating a client per SOAP request (`http.go`, `auth.go`).
+  - Added internal `payloadTransporter` so `DoSOAP` and `sendInput` serialize SOAP messages once instead of twice, and replaced the O(log N) DOM-allocating binary search in `maxInputChunkSize` with an O(1) exact calculation (`client.go`, `command.go`, `kerberos.go`).
+  - Reused base64 scratch buffers in PSRP file upload/download streaming (`psrp/copy.go`) and pre-sized/capped `escapeFilterReader.pending` (`cmd/winrm/escape.go`).
+- **Deduplication & code hygiene:**
+  - Embedded `clientRequest` in `ClientAuthRequest`, deduplicated `ParseSlurpOutputResponse` onto `parseSlurpOutputErrResponse`, reused `resolveKerberosPrincipalAndRealm` in `buildKerberosPromptRequest`, deduplicated WS-Man enumeration body builders (`addNamespacedChild`), and consolidated WinRS/PSRP/WS-Man/Eventing XML and URI constants.
+  - Replaced `int64(^uint64(0)>>1)` with `math.MaxInt64`, `sort.Strings` with `slices.Sort`, legacy `os.IsTimeout` with `isRequestTimeout`, and cleaned up placeholder godocs and trivial single-use wrappers.
+
+### Fixed
+
+- **Security & resource-limit hardening:**
+  - Restricted `ControlMaster` stale-socket removal to Unix sockets (`info.Mode()&os.ModeSocket != 0`), preventing deletion of existing regular files or directories (`cmd/winrm/control.go`).
+  - Added symlink-escape validation (`ensureNoSymlinkEscape`) to `psrp.safeJoinLocal` so pre-existing symlinks under a download destination cannot redirect writes outside the target directory (`psrp/copy.go`).
+  - Escaped embedded `]]>` sequences in `NewExecuteCommandRequest` CDATA blocks (`request.go`).
+  - Zeroed temporary key and plaintext buffers in `psrp/crypto.go` (`defer clear(...)`).
+  - Enforced item count and byte limits on WS-Enumeration and WS-Eventing pull batches (`wsman/enumerate.go`, `eventing/client.go`) and added buffer-size overflow checks in `psrp.Fragmenter.Fragment` (`psrp/fragment.go`).
+- **Error handling & lifecycle cleanup:**
+  - Propagated `connectResponseXml` decode and `processReceiveChunks` errors in `psrp.ConnectRunspacePool` (`psrp/disconnect.go`), `config.Load` errors in `cliauth.BuildKerberosDecorator` (`internal/cliauth/cliauth.go`), and `xml.EscapeText` errors in `psrp/wsman_transport.go`.
+  - Closed pipeline input before `pl.Stop(ctx)` when `CopyToRemote` upload streaming fails (`psrp/copy.go`), guarded `NewClientKerberos(nil)`, and closed `clientRequest` in `ClientKerberos.Close` when uninitialized (`kerberos.go`).
+
 ## [0.5.1] - 2026-12-17
 
 ### Changed
@@ -178,6 +202,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Initial publication of `github.com/otuschhoff/winrm` with pure-Go Kerberos/SPNEGO transport and diagnostics.
 
+[0.5.2]: https://github.com/otuschhoff/winrm/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/otuschhoff/winrm/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/otuschhoff/winrm/compare/v0.4.2...v0.5.0
 [0.4.2]: https://github.com/otuschhoff/winrm/compare/v0.4.1...v0.4.2

@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	adprompt "github.com/otuschhoff/adbind/ad/kerberos/prompt"
-	"github.com/otuschhoff/gokrb5/v9/config"
 	"golang.org/x/term"
 
 	"github.com/otuschhoff/winrm/internal/cliauth"
@@ -112,14 +111,14 @@ func promptPasswordForOptions(ctx context.Context, o options, stdin io.ReadClose
 }
 
 func buildKerberosPromptRequest(o options) adprompt.PasswordRequest {
-	username, inlineRealm, hasAt := strings.Cut(o.user, "@")
-	realm := o.realm
-	if hasAt && inlineRealm != "" {
-		realm = inlineRealm
-	}
-	if realm == "" && o.krbConfig != "" {
-		if cfg, err := config.Load(o.krbConfig); err == nil {
-			realm = cfg.LibDefaults.DefaultRealm
+	username, realm, err := resolveKerberosPrincipalAndRealm(o)
+	if err != nil {
+		var inlineRealm string
+		var hasAt bool
+		username, inlineRealm, hasAt = strings.Cut(o.user, "@")
+		realm = o.realm
+		if hasAt && inlineRealm != "" {
+			realm = inlineRealm
 		}
 	}
 	req := adprompt.PasswordRequest{

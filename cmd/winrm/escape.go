@@ -36,6 +36,8 @@ type escapeFilterReader struct {
 	raw          [256]byte
 }
 
+const escapePendingMaxCap = 4096
+
 func newEscapeFilter(src io.Reader, esc byte, stderr io.Writer, onDisconnect func()) io.Reader {
 	return &escapeFilterReader{
 		src:          src,
@@ -43,12 +45,23 @@ func newEscapeFilter(src io.Reader, esc byte, stderr io.Writer, onDisconnect fun
 		stderr:       stderr,
 		onDisconnect: onDisconnect,
 		atLineStart:  true,
+		pending:      make([]byte, 0, 256),
 	}
 }
 
 func (f *escapeFilterReader) drainPending(p []byte) int {
 	n := copy(p, f.pending)
-	f.pending = f.pending[n:]
+	remaining := len(f.pending) - n
+	if remaining == 0 {
+		if cap(f.pending) > escapePendingMaxCap {
+			f.pending = make([]byte, 0, len(f.raw))
+		} else {
+			f.pending = f.pending[:0]
+		}
+		return n
+	}
+	copy(f.pending, f.pending[n:])
+	f.pending = f.pending[:remaining]
 	return n
 }
 

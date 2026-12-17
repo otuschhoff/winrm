@@ -31,6 +31,10 @@ const (
 
 	commandStateDoneSuffix = "/CommandState/Done"
 
+	psrpSelectorShellID = "ShellId"
+	psrpStreamStdout    = "stdout"
+	psrpInputStreams    = "stdin pr"
+
 	// soapEnvelopeOverhead reserves space for SOAP headers/body around base64 fragments.
 	soapEnvelopeOverhead = 4096
 	minFragmentBlobSize  = 1024
@@ -89,8 +93,8 @@ func openWSMANShell(ctx context.Context, client *wsman.Client, resourceURI strin
 	}
 	encoded := base64.StdEncoding.EncodeToString(creationFragments)
 	body := fmt.Sprintf(
-		`<rsp:Shell><rsp:InputStreams>stdin pr</rsp:InputStreams><rsp:OutputStreams>stdout</rsp:OutputStreams><creationXml xmlns="http://schemas.microsoft.com/powershell">%s</creationXml></rsp:Shell>`,
-		encoded,
+		`<rsp:Shell><rsp:InputStreams>%s</rsp:InputStreams><rsp:OutputStreams>%s</rsp:OutputStreams><creationXml xmlns="http://schemas.microsoft.com/powershell">%s</creationXml></rsp:Shell>`,
+		psrpInputStreams, psrpStreamStdout, encoded,
 	)
 	respBody, err := client.Create(ctx, wsman.RequestOptions{
 		ResourceURI: resourceURI,
@@ -118,7 +122,7 @@ func (s *wsmanShell) delete(ctx context.Context) error {
 	}
 	err := s.client.Delete(ctx, wsman.RequestOptions{
 		ResourceURI: s.resourceURI,
-		Selectors:   []wsman.Selector{{Name: "ShellId", Value: s.shellID}},
+		Selectors:   []wsman.Selector{{Name: psrpSelectorShellID, Value: s.shellID}},
 	})
 	if err != nil {
 		return fmt.Errorf("delete PSRP shell %s: %w", s.shellID, err)
@@ -132,7 +136,9 @@ func (s *wsmanShell) startCommand(ctx context.Context, commandID string, firstFr
 	body.WriteString(`<rsp:CommandLine`)
 	if commandID != "" {
 		body.WriteString(` CommandId="`)
-		_ = xml.EscapeText(&body, []byte(commandID))
+		if err := xml.EscapeText(&body, []byte(commandID)); err != nil {
+			return "", fmt.Errorf("escape command ID: %w", err)
+		}
 		body.WriteByte('"')
 	}
 	body.WriteString(`><rsp:Command></rsp:Command><rsp:Arguments>`)
@@ -142,7 +148,7 @@ func (s *wsmanShell) startCommand(ctx context.Context, commandID string, firstFr
 	resp, err := s.client.Call(ctx, wsman.RequestOptions{
 		ResourceURI: s.resourceURI,
 		Action:      actionShellCommand,
-		Selectors:   []wsman.Selector{{Name: "ShellId", Value: s.shellID}},
+		Selectors:   []wsman.Selector{{Name: psrpSelectorShellID, Value: s.shellID}},
 	}, body.Bytes())
 	if err != nil {
 		return "", fmt.Errorf("start PSRP pipeline command: %w", err)
@@ -157,11 +163,15 @@ func (s *wsmanShell) send(ctx context.Context, streamName, commandID string, fra
 	encoded := base64.StdEncoding.EncodeToString(fragment)
 	var body bytes.Buffer
 	body.WriteString(`<rsp:Send><rsp:Stream Name="`)
-	_ = xml.EscapeText(&body, []byte(streamName))
+	if err := xml.EscapeText(&body, []byte(streamName)); err != nil {
+		return fmt.Errorf("escape stream name: %w", err)
+	}
 	body.WriteByte('"')
 	if commandID != "" {
 		body.WriteString(` CommandId="`)
-		_ = xml.EscapeText(&body, []byte(commandID))
+		if err := xml.EscapeText(&body, []byte(commandID)); err != nil {
+			return fmt.Errorf("escape command ID: %w", err)
+		}
 		body.WriteByte('"')
 	}
 	body.WriteByte('>')
@@ -171,7 +181,7 @@ func (s *wsmanShell) send(ctx context.Context, streamName, commandID string, fra
 	_, err := s.client.Call(ctx, wsman.RequestOptions{
 		ResourceURI: s.resourceURI,
 		Action:      actionShellSend,
-		Selectors:   []wsman.Selector{{Name: "ShellId", Value: s.shellID}},
+		Selectors:   []wsman.Selector{{Name: psrpSelectorShellID, Value: s.shellID}},
 	}, body.Bytes())
 	if err != nil {
 		return fmt.Errorf("send PSRP stream %s: %w", streamName, err)
@@ -184,15 +194,17 @@ func (s *wsmanShell) receive(ctx context.Context, commandID string) (*receiveRes
 	body.WriteString(`<rsp:Receive><rsp:DesiredStream`)
 	if commandID != "" {
 		body.WriteString(` CommandId="`)
-		_ = xml.EscapeText(&body, []byte(commandID))
+		if err := xml.EscapeText(&body, []byte(commandID)); err != nil {
+			return nil, fmt.Errorf("escape command ID: %w", err)
+		}
 		body.WriteByte('"')
 	}
-	body.WriteString(`>stdout</rsp:DesiredStream></rsp:Receive>`)
+	body.WriteString(`>` + psrpStreamStdout + `</rsp:DesiredStream></rsp:Receive>`)
 
 	resp, err := s.client.Call(ctx, wsman.RequestOptions{
 		ResourceURI: s.resourceURI,
 		Action:      actionShellReceive,
-		Selectors:   []wsman.Selector{{Name: "ShellId", Value: s.shellID}},
+		Selectors:   []wsman.Selector{{Name: psrpSelectorShellID, Value: s.shellID}},
 	}, body.Bytes())
 	if err != nil {
 		if wsman.IsOperationTimeout(err) {
@@ -208,17 +220,21 @@ func (s *wsmanShell) signal(ctx context.Context, commandID, code string) error {
 	body.WriteString(`<rsp:Signal`)
 	if commandID != "" {
 		body.WriteString(` CommandId="`)
-		_ = xml.EscapeText(&body, []byte(commandID))
+		if err := xml.EscapeText(&body, []byte(commandID)); err != nil {
+			return fmt.Errorf("escape command ID: %w", err)
+		}
 		body.WriteByte('"')
 	}
 	body.WriteString(`><rsp:Code>`)
-	_ = xml.EscapeText(&body, []byte(code))
+	if err := xml.EscapeText(&body, []byte(code)); err != nil {
+		return fmt.Errorf("escape signal code: %w", err)
+	}
 	body.WriteString(`</rsp:Code></rsp:Signal>`)
 
 	_, err := s.client.Call(ctx, wsman.RequestOptions{
 		ResourceURI: s.resourceURI,
 		Action:      actionShellSignal,
-		Selectors:   []wsman.Selector{{Name: "ShellId", Value: s.shellID}},
+		Selectors:   []wsman.Selector{{Name: psrpSelectorShellID, Value: s.shellID}},
 	}, body.Bytes())
 	if err != nil {
 		return fmt.Errorf("signal PSRP command %s: %w", commandID, err)

@@ -120,7 +120,7 @@ func buildLiveTransportDecorator(host, user, password string, https bool) (func(
 			CCache:    strings.TrimSpace(os.Getenv("WINRM_KRB_CCACHE")),
 			Keytab:    strings.TrimSpace(os.Getenv("WINRM_KRB_KEYTAB")),
 			SPNHost:   host,
-		}), nil
+		})
 	case "basic":
 		if !https {
 			return nil, errors.New("WINRM_AUTH=basic requires WINRM_HTTPS=1")

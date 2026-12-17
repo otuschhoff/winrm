@@ -84,6 +84,9 @@ func (f *Fragmenter) Fragment(payload []byte) ([][]byte, error) {
 	}
 
 	count := (len(payload) + maxBlob - 1) / maxBlob
+	if count > (math.MaxInt-len(payload))/FragmentHeaderLength {
+		return nil, fmt.Errorf("fragmented payload of %d bytes across %d fragments overflows buffer size", len(payload), count)
+	}
 	backing := make([]byte, count*FragmentHeaderLength+len(payload))
 	result := make([][]byte, 0, count)
 	offset := 0

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"mime"
 	"net"
 	"net/http"
@@ -91,7 +92,7 @@ func readBoundedResponseBody(reader io.Reader, limit int) ([]byte, error) {
 		return nil, errors.New("response body limit cannot be negative")
 	}
 	readLimit := int64(limit)
-	if readLimit < int64(^uint64(0)>>1) {
+	if readLimit < math.MaxInt64 {
 		readLimit++
 	}
 	body, err := io.ReadAll(io.LimitReader(reader, readLimit))
@@ -105,10 +106,11 @@ func readBoundedResponseBody(reader io.Reader, limit int) ([]byte, error) {
 }
 
 type clientRequest struct {
-	transport http.RoundTripper
-	dial      func(network, addr string) (net.Conn, error)
-	proxyfunc func(req *http.Request) (*url.URL, error)
-	timeout   time.Duration
+	transport  http.RoundTripper
+	httpClient *http.Client
+	dial       func(network, addr string) (net.Conn, error)
+	proxyfunc  func(req *http.Request) (*url.URL, error)
+	timeout    time.Duration
 }
 
 func buildHTTPTransport(
@@ -158,17 +160,28 @@ func buildHTTPTransport(
 	return transport, nil
 }
 
+func isRequestTimeout(err error) bool {
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
 func postSOAPContext(
 	ctx context.Context,
+	httpClient *http.Client,
 	transport http.RoundTripper,
 	timeout time.Duration,
 	client *Client,
-	request *soap.SoapMessage,
+	payload string,
 	applyAuth func(*http.Request),
 ) (string, error) {
-	httpClient := &http.Client{Transport: transport, Timeout: timeout}
+	if httpClient == nil {
+		httpClient = &http.Client{Transport: transport, Timeout: timeout}
+	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, client.url, strings.NewReader(request.String()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, client.url, strings.NewReader(payload))
 	if err != nil {
 		return "", fmt.Errorf("impossible to create http request %w", err)
 	}
@@ -183,7 +196,7 @@ func postSOAPContext(
 		if resp != nil && resp.Body != nil {
 			_ = resp.Body.Close()
 		}
-		if os.IsTimeout(err) {
+		if isRequestTimeout(err) {
 			return "", fmt.Errorf("HTTP request timeout: %w", err)
 		}
 		return "", fmt.Errorf("unknown error %w", err)
@@ -209,17 +222,22 @@ func (c *clientRequest) Transport(endpoint *Endpoint) error {
 	}
 	c.transport = transport
 	c.timeout = endpoint.Timeout
+	c.httpClient = &http.Client{Transport: transport, Timeout: endpoint.Timeout}
 	return nil
 }
 
-// Post make post to the winrm soap service
+// Post sends a SOAP request to the WinRM service using a background context.
 func (c clientRequest) Post(client *Client, request *soap.SoapMessage) (string, error) {
 	return c.PostContext(context.Background(), client, request)
 }
 
 // PostContext makes a POST request using the caller's cancellation and deadline.
 func (c clientRequest) PostContext(ctx context.Context, client *Client, request *soap.SoapMessage) (string, error) {
-	return postSOAPContext(ctx, c.transport, c.timeout, client, request, func(req *http.Request) {
+	return c.postPayloadContext(ctx, client, request.String())
+}
+
+func (c clientRequest) postPayloadContext(ctx context.Context, client *Client, payload string) (string, error) {
+	return postSOAPContext(ctx, c.httpClient, c.transport, c.timeout, client, payload, func(req *http.Request) {
 		req.SetBasicAuth(client.username, client.password)
 	})
 }
@@ -230,14 +248,14 @@ func (c *clientRequest) Close() error {
 	return nil
 }
 
-// NewClientWithDial NewClientWithDial
+// NewClientWithDial creates a basic-auth HTTP transport using a custom dial function.
 func NewClientWithDial(dial func(network, addr string) (net.Conn, error)) *clientRequest {
 	return &clientRequest{
 		dial: dial,
 	}
 }
 
-// NewClientWithProxyFunc NewClientWithProxyFunc
+// NewClientWithProxyFunc creates a basic-auth HTTP transport using a custom proxy selector.
 func NewClientWithProxyFunc(proxyfunc func(req *http.Request) (*url.URL, error)) *clientRequest {
 	return &clientRequest{
 		proxyfunc: proxyfunc,

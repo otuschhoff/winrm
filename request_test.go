@@ -285,6 +285,16 @@ func assertXPath(t *testing.T, doc *soap.Document, request string, expected stri
 	}
 }
 
+func TestExecuteCommandRequestEscapesCDATA(t *testing.T) {
+	cmd := "echo ]]> <injected/>"
+	arg := "arg]]>tail"
+	req := NewExecuteCommandRequest("http://localhost:5985/wsman", "shell-1", cmd, []string{arg}, DefaultParameters)
+	defer req.Free()
+
+	assertXPath(t, req.Doc(), "//rsp:CommandLine/rsp:Command", cmd)
+	assertXPath(t, req.Doc(), "//rsp:CommandLine/rsp:Arguments", arg)
+}
+
 func assertXPathNil(t *testing.T, doc *soap.Document, request string) {
 	t.Helper()
 	nodes, err := queryTestXPath(doc.String(), request)

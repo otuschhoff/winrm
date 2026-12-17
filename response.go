@@ -335,10 +335,6 @@ func findXMLAttr(attrs []xml.Attr, local string) (string, bool) {
 	return "", false
 }
 
-func newExecuteCommandError(response string, format string, args ...any) *ExecuteCommandError {
-	return &ExecuteCommandError{fmt.Errorf(format, args...), response}
-}
-
 func parseSOAPFaultResponse(response string) (*SOAPFaultError, error) {
 	env, err := parseSOAPEnvelope(response, false)
 	if err != nil {
@@ -356,23 +352,23 @@ func parseSOAPFaultResponse(response string) (*SOAPFaultError, error) {
 func parseResponseID(response, expectedAction, idName string, extract func(*parsedSOAPEnvelope) (string, bool)) (string, error) {
 	env, err := parseSOAPEnvelope(response, false)
 	if err != nil {
-		return "", newExecuteCommandError(response, "parsing xml response: %w", err)
+		return "", &ExecuteCommandError{Inner: fmt.Errorf("parsing xml response: %w", err), Body: response}
 	}
 	if !env.hasAction {
-		return "", newExecuteCommandError(response, "getting response action: missing required element //a:Action")
+		return "", &ExecuteCommandError{Inner: errors.New("getting response action: missing required element //a:Action"), Body: response}
 	}
 	if env.action == faultAction {
 		return "", &ExecuteCommandError{Inner: env.faultError(), Body: response}
 	}
 	if env.action != expectedAction {
-		return "", newExecuteCommandError(response, "unsupported action: %v", env.action)
+		return "", &ExecuteCommandError{Inner: fmt.Errorf("unsupported action: %v", env.action), Body: response}
 	}
 	id, present := extract(env)
 	if !present {
-		return "", newExecuteCommandError(response, "finding //rsp:%s: missing required element //rsp:%s", idName, idName)
+		return "", &ExecuteCommandError{Inner: fmt.Errorf("finding //rsp:%s: missing required element //rsp:%s", idName, idName), Body: response}
 	}
 	if id == "" {
-		return "", newExecuteCommandError(response, "missing required %s", idName)
+		return "", &ExecuteCommandError{Inner: fmt.Errorf("missing required %s", idName), Body: response}
 	}
 	return id, nil
 }
@@ -391,7 +387,7 @@ func ParseExecuteCommandResponse(response string) (string, error) {
 	})
 }
 
-// ParseSlurpOutputErrResponse ParseSlurpOutputErrResponse
+// ParseSlurpOutputErrResponse parses a WinRM ReceiveResponse envelope and writes decoded stdout and stderr streams.
 func ParseSlurpOutputErrResponse(response string, stdout, stderr io.Writer) (bool, int, error) {
 	return parseSlurpOutputErrResponse(response, stdout, stderr, "")
 }
@@ -411,6 +407,9 @@ func parseSlurpOutputErrResponse(response string, stdout, stderr io.Writer, expe
 		if stream.name == streamNameStdout {
 			target = stdout
 		}
+		if target == nil {
+			continue
+		}
 		var writeErr error
 		decodeBuf, writeErr = writeOutputStreamBytes(target, stream.name, stream.encoded, decodeBuf)
 		if writeErr != nil {
@@ -421,31 +420,16 @@ func parseSlurpOutputErrResponse(response string, stdout, stderr io.Writer, expe
 	return outputCompletion(env)
 }
 
-// ParseSlurpOutputResponse ParseSlurpOutputResponse
+// ParseSlurpOutputResponse parses a WinRM ReceiveResponse envelope and writes the requested stream ("stdout" or "stderr").
 func ParseSlurpOutputResponse(response string, stream io.Writer, streamType string) (bool, int, error) {
-	env, err := parseSOAPEnvelope(response, true)
-	if err != nil {
-		return false, 0, err
-	}
-	if validateErr := validateOutputEnvelope(env, ""); validateErr != nil {
-		return false, 0, validateErr
-	}
-	if streamType != streamNameStdout && streamType != streamNameStderr {
+	switch streamType {
+	case streamNameStdout:
+		return parseSlurpOutputErrResponse(response, stream, nil, "")
+	case streamNameStderr:
+		return parseSlurpOutputErrResponse(response, nil, stream, "")
+	default:
 		return false, 0, fmt.Errorf("unsupported stream %q", streamType)
 	}
-
-	var decodeBuf []byte
-	for _, item := range env.streams {
-		if item.name != streamType {
-			continue
-		}
-		var writeErr error
-		decodeBuf, writeErr = writeOutputStreamBytes(stream, streamType, item.encoded, decodeBuf)
-		if writeErr != nil {
-			return false, 0, writeErr
-		}
-	}
-	return outputCompletion(env)
 }
 
 func validateOutputEnvelope(env *parsedSOAPEnvelope, expectedCommandID string) error {

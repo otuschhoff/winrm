@@ -75,15 +75,17 @@ func ReadPassword(path string) (string, error) {
 // BuildKerberosDecorator builds a winrm.Transporter factory for Kerberos
 // authentication, extracting an inline @REALM from User or falling back to
 // krb5.conf's default_realm when Realm is empty.
-func BuildKerberosDecorator(opts KerberosOptions) func() winrm.Transporter {
+func BuildKerberosDecorator(opts KerberosOptions) (func() winrm.Transporter, error) {
 	username, realm, found := strings.Cut(opts.User, "@")
 	if found && opts.Realm == "" {
 		opts.Realm = realm
 	}
 	if opts.Realm == "" && opts.KrbConfig != "" {
-		if cfg, err := config.Load(opts.KrbConfig); err == nil {
-			opts.Realm = cfg.LibDefaults.DefaultRealm
+		cfg, err := config.Load(opts.KrbConfig)
+		if err != nil {
+			return nil, fmt.Errorf("load Kerberos configuration %q: %w", opts.KrbConfig, err)
 		}
+		opts.Realm = cfg.LibDefaults.DefaultRealm
 	}
 	return func() winrm.Transporter {
 		return &winrm.ClientKerberos{
@@ -96,5 +98,5 @@ func BuildKerberosDecorator(opts KerberosOptions) func() winrm.Transporter {
 			SPN:               "HTTP/" + opts.SPNHost,
 			MessageEncryption: winrm.KerberosEncryptionAuto,
 		}
-	}
+	}, nil
 }

@@ -359,7 +359,7 @@ func (session *kerberosSession) messageFramerLocked(maxPlaintextSize int) (*spne
 }
 
 func (session *kerberosSession) postEncryptedLocked(ctx context.Context, message string, maxPlaintextSize int) (string, error) {
-	exchangeID := nextWinRMCaptureExchangeID()
+	exchangeID := winrmCaptureCounter.Add(1)
 	framer, err := session.messageFramerLocked(maxPlaintextSize)
 	if err != nil {
 		return "", &KerberosError{Stage: kerberosStageConfig, Err: err}
@@ -413,7 +413,7 @@ func (session *kerberosSession) establishLocked(ctx context.Context) error {
 		return &KerberosError{Stage: kerberosStageConfig, Err: errors.New("kerberos bootstrap is not configured")}
 	}
 
-	exchangeID := nextWinRMCaptureExchangeID()
+	exchangeID := winrmCaptureCounter.Add(1)
 	httpSession, response, err := session.bootstrap(ctx)
 	if err != nil {
 		if response != nil && response.Body != nil {
@@ -463,7 +463,7 @@ func validateBootstrapResponse(exchangeID uint64, httpSession *spnego.HTTPSessio
 }
 
 func (session *kerberosSession) postPlaintextLocked(ctx context.Context, message string, maxBodySize int) (string, error) {
-	exchangeID := nextWinRMCaptureExchangeID()
+	exchangeID := winrmCaptureCounter.Add(1)
 	if maxBodySize <= 0 {
 		return "", &KerberosError{Stage: kerberosStageConfig, Err: errors.New("positive envelope size is required")}
 	}

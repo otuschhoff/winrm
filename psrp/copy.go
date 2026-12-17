@@ -292,6 +292,7 @@ func (p *RunspacePool) CopyToRemote(
 	}
 	written, localHash, err := streamUploadChunks(ctx, pl, src, totalSize, opts)
 	if err != nil {
+		_ = pl.CloseInput(ctx)
 		_ = pl.Stop(ctx)
 		return nil, fmt.Errorf("upload chunks to %q: %w", remotePath, err)
 	}
@@ -326,6 +327,7 @@ func streamUploadChunks(
 ) (int64, string, error) {
 	chunkSize := effectiveChunkSize(opts)
 	buf := make([]byte, chunkSize)
+	encodeBuf := make([]byte, base64.StdEncoding.EncodedLen(chunkSize))
 	hasher := sha256.New()
 	var transferred int64
 	for {
@@ -333,8 +335,9 @@ func streamUploadChunks(
 		if n > 0 {
 			chunk := buf[:n]
 			_, _ = hasher.Write(chunk)
-			encoded := base64.StdEncoding.EncodeToString(chunk)
-			if err := pl.SendInput(ctx, encoded); err != nil {
+			encLen := base64.StdEncoding.EncodedLen(n)
+			base64.StdEncoding.Encode(encodeBuf[:encLen], chunk)
+			if err := pl.SendInput(ctx, string(encodeBuf[:encLen])); err != nil {
 				return transferred, "", err
 			}
 			transferred += int64(n)
@@ -490,6 +493,7 @@ type downloadState struct {
 	gotHeader   bool
 	gotFooter   bool
 	transferred int64
+	srcBuf      []byte
 	decodeBuf   []byte
 	err         error
 }
@@ -526,7 +530,8 @@ func (d *downloadState) handleOutput(val any) {
 	if cap(d.decodeBuf) < maxDecoded {
 		d.decodeBuf = make([]byte, maxDecoded)
 	}
-	n, err := base64.StdEncoding.Decode(d.decodeBuf[:maxDecoded], []byte(trimmed))
+	d.srcBuf = append(d.srcBuf[:0], trimmed...)
+	n, err := base64.StdEncoding.Decode(d.decodeBuf[:maxDecoded], d.srcBuf)
 	if err != nil {
 		d.err = fmt.Errorf("decode download chunk: %w", err)
 		return
@@ -692,5 +697,45 @@ func safeJoinLocal(baseDir, relSlash string) (string, error) {
 	if err != nil || strings.HasPrefix(relCheck, "..") {
 		return "", fmt.Errorf("remote path %q escapes destination %q", relSlash, baseDir)
 	}
+	if err := ensureNoSymlinkEscape(baseDir, joined, relSlash); err != nil {
+		return "", err
+	}
 	return joined, nil
+}
+
+// ensureNoSymlinkEscape verifies that no existing component along target under baseDir
+// resolves outside the canonical baseDir via a pre-existing symlink.
+func ensureNoSymlinkEscape(baseDir, target, relSlash string) error {
+	resolvedBase, err := filepath.EvalSymlinks(baseDir)
+	if err != nil {
+		// If baseDir does not exist yet, there cannot be a pre-existing symlink under it.
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("resolve destination base %q: %w", baseDir, err)
+	}
+	// Reject if target itself is already a symlink.
+	if info, lstatErr := os.Lstat(target); lstatErr == nil && info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("remote path %q targets symlink inside %q", relSlash, baseDir)
+	}
+	// Walk up to the deepest existing ancestor of target and verify it resolves within resolvedBase.
+	cur := target
+	for {
+		resolved, evalErr := filepath.EvalSymlinks(cur)
+		if evalErr == nil {
+			rel, relErr := filepath.Rel(resolvedBase, resolved)
+			if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return fmt.Errorf("remote path %q escapes destination %q via symlink", relSlash, baseDir)
+			}
+			return nil
+		}
+		if !errors.Is(evalErr, os.ErrNotExist) {
+			return fmt.Errorf("resolve destination path %q: %w", cur, evalErr)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return nil
+		}
+		cur = parent
+	}
 }

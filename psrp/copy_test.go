@@ -223,4 +223,16 @@ func TestSafeJoinLocalAndJoinRemotePath(t *testing.T) {
 	if got := joinRemotePath("/tmp/out", "a/b.txt"); got != "/tmp/out/a/b.txt" {
 		t.Fatalf("joinRemotePath posix = %q", got)
 	}
+
+	// Symlink escape checks.
+	outside := t.TempDir()
+	escapeLink := filepath.Join(base, "escape")
+	if err := os.Symlink(outside, escapeLink); err == nil {
+		if _, err := safeJoinLocal(base, "escape/pwned.txt"); err == nil {
+			t.Fatal("safeJoinLocal should reject symlinked ancestor escaping baseDir")
+		}
+		if _, err := safeJoinLocal(base, "escape"); err == nil {
+			t.Fatal("safeJoinLocal should reject target that is itself a symlink")
+		}
+	}
 }

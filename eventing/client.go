@@ -732,8 +732,15 @@ func handlePullStartElement(
 	return nil
 }
 
+const (
+	maxPullBatchItems = 10000
+	maxPullItemBytes  = 4 << 20
+	maxPullBatchBytes = 16 << 20
+)
+
 func readPullItems(dec *xml.Decoder, raw []byte) ([][]byte, error) {
 	var items [][]byte
+	totalBytes := 0
 	for {
 		startOffset := dec.InputOffset()
 		tok, err := dec.Token()
@@ -748,6 +755,16 @@ func readPullItems(dec *xml.Decoder, raw []byte) ([][]byte, error) {
 			itemXML, sliceErr := sliceSkippedElement(dec, raw, startOffset)
 			if sliceErr != nil {
 				return nil, sliceErr
+			}
+			if len(itemXML) > maxPullItemBytes {
+				return nil, fmt.Errorf("event Pull item exceeds maximum size %d bytes", maxPullItemBytes)
+			}
+			if len(items) >= maxPullBatchItems {
+				return nil, fmt.Errorf("event Pull batch exceeds maximum item count %d", maxPullBatchItems)
+			}
+			totalBytes += len(itemXML)
+			if totalBytes > maxPullBatchBytes {
+				return nil, fmt.Errorf("event Pull batch exceeds maximum size %d bytes", maxPullBatchBytes)
 			}
 			items = append(items, []byte(itemXML))
 		case xml.EndElement:

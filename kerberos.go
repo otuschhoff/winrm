@@ -76,6 +76,9 @@ type ClientKerberos struct {
 
 // NewClientKerberos constructs a Kerberos transport from Settings.
 func NewClientKerberos(settings *Settings) *ClientKerberos {
+	if settings == nil {
+		return &ClientKerberos{}
+	}
 	return &ClientKerberos{
 		Username:          settings.WinRMUsername,
 		Password:          settings.WinRMPassword,
@@ -130,16 +133,20 @@ func (c *ClientKerberos) Post(clt *Client, request *soap.SoapMessage) (string, e
 
 // PostContext sends a Kerberos-authenticated request with cancellation support.
 func (c *ClientKerberos) PostContext(ctx context.Context, clt *Client, request *soap.SoapMessage) (string, error) {
+	return c.postPayloadContext(ctx, clt, request.String())
+}
+
+func (c *ClientKerberos) postPayloadContext(ctx context.Context, clt *Client, payload string) (string, error) {
 	if c.session == nil {
 		return "", &KerberosError{Stage: kerberosStageConfig, Err: errors.New("kerberos transport is not initialized")}
 	}
-	return c.session.post(ctx, request.String(), clt.EnvelopeSize)
+	return c.session.post(ctx, payload, clt.EnvelopeSize)
 }
 
 // Close releases cached Kerberos credentials and idle HTTP connections.
 func (c *ClientKerberos) Close() error {
 	if c.session == nil {
-		return nil
+		return c.clientRequest.Close()
 	}
 	return c.session.close()
 }

@@ -275,10 +275,10 @@ func TestHTTPDebugPreservesPartialReadError(t *testing.T) {
 
 func TestClientAuthRequestHonorsCanceledContext(t *testing.T) {
 	var requestContext context.Context
-	transport := ClientAuthRequest{transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	transport := ClientAuthRequest{clientRequest: clientRequest{transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
 		requestContext = request.Context()
 		return nil, request.Context().Err()
-	})}
+	})}}
 	client := &Client{url: "http://server.example.test/wsman", Parameters: *DefaultParameters}
 	request := NewOpenShellRequest(client.url, &client.Parameters)
 	defer request.Free()
@@ -313,7 +313,7 @@ func TestBuiltInTransportsApplyWholeResponseTimeout(t *testing.T) {
 		},
 		{
 			name: "certificate",
-			post: ClientAuthRequest{transport: http.DefaultTransport, timeout: 25 * time.Millisecond}.PostContext,
+			post: ClientAuthRequest{clientRequest: clientRequest{transport: http.DefaultTransport, timeout: 25 * time.Millisecond}}.PostContext,
 		},
 	}
 	for _, test := range tests {
@@ -345,7 +345,7 @@ func TestBuiltInTransportsCloseIdleConnections(t *testing.T) {
 	}
 
 	certificateRoundTripper := &phaseBCloseIdleTransport{}
-	certificateTransport := &ClientAuthRequest{transport: certificateRoundTripper}
+	certificateTransport := &ClientAuthRequest{clientRequest: clientRequest{transport: certificateRoundTripper}}
 	client := &Client{http: certificateTransport}
 	if err := client.Close(); err != nil {
 		t.Fatal(err)
