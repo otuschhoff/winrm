@@ -128,6 +128,7 @@ func buildHTTPTransport(
 
 	//nolint:gosec // InsecureSkipVerify is explicitly controlled by caller endpoint configuration.
 	tlsConfig := &tls.Config{
+		MinVersion:         tls.VersionTLS12,
 		InsecureSkipVerify: endpoint.Insecure,
 		ServerName:         endpoint.TLSServerName,
 	}

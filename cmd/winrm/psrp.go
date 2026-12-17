@@ -406,10 +406,11 @@ func runPSRPInteractive(
 ) (int, error) {
 	prompt := formatPSRPPrompt(o)
 	return runInteractiveREPL(ctx, stdin, stdout, stderr, replConfig{
-		name:   "PSRP",
-		opts:   o,
-		prompt: func() string { return prompt },
-		isExit: func(line string) bool { return strings.EqualFold(line, "exit") },
+		name:       "PSRP",
+		opts:       o,
+		interrupts: interrupts,
+		prompt:     func() string { return prompt },
+		isExit:     func(line string) bool { return strings.EqualFold(line, "exit") },
 		setupTerminal: func(termCtx context.Context, t *term.Terminal) {
 			t.AutoCompleteCallback = makePSRPTabCompleter(termCtx, pool, t)
 		},

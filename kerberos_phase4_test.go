@@ -80,7 +80,7 @@ func TestKerberosEncryptedConcurrentCommandsReuseContext(t *testing.T) {
 		state: kerberosSessionCredentialsReady, endpoint: server.URL, spn: "HTTP/host.example.test",
 		requireEncryption: true, httpClient: server.Client(),
 	}
-	session.bootstrap = newFixtureSessionBootstrap(session, func() gssapi.ContextMechanism {
+	setFixtureSessionBootstrap(session, func() gssapi.ContextMechanism {
 		return &fixtureContextMechanism{context: initiator}
 	})
 	client := &Client{Parameters: *DefaultParameters, url: server.URL, http: &ClientKerberos{session: session}}
@@ -221,7 +221,7 @@ func TestKerberosEncryptedSequentialCommandParity(t *testing.T) {
 		state: kerberosSessionCredentialsReady, endpoint: server.URL, spn: "HTTP/host.example.test",
 		requireEncryption: true, httpClient: server.Client(),
 	}
-	session.bootstrap = newFixtureSessionBootstrap(session, func() gssapi.ContextMechanism {
+	setFixtureSessionBootstrap(session, func() gssapi.ContextMechanism {
 		return &fixtureContextMechanism{context: initiator}
 	})
 	transport := &ClientKerberos{session: session}

@@ -16,9 +16,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/otuschhoff/gokrb5/v9/gssapi"
-	"unicode/utf8"
 )
 
 var (
@@ -27,6 +27,11 @@ var (
 )
 
 const (
+	envWinRMCapture     = "OPSCTL_DEBUG_WINRM_CAPTURE"
+	envWinRMCaptureFile = "OPSCTL_DEBUG_WINRM_CAPTURE_FILE"
+	envWinRMUnsafe      = "OPSCTL_DEBUG_WINRM_UNSAFE"
+	envWinRMSOAP        = "OPSCTL_DEBUG_WINRM_SOAP"
+
 	debugRedactedValue        = "[REDACTED]"
 	winrmCaptureQueueSize     = 64
 	winrmCapturePayloadLimit  = 64 << 10
@@ -81,12 +86,8 @@ func newCaptureSink() *captureSink {
 	return &captureSink{queue: make(chan captureSinkJob, winrmCaptureQueueSize), process: processCaptureSinkJob}
 }
 
-func (sink *captureSink) start() {
-	sink.once.Do(func() { go sink.run() })
-}
-
 func (sink *captureSink) enqueue(job captureSinkJob) {
-	sink.start()
+	sink.once.Do(func() { go sink.run() })
 	select {
 	case sink.queue <- job:
 	default:
@@ -114,7 +115,7 @@ func processCaptureSinkJob(job captureSinkJob) {
 }
 
 func (sink *captureSink) flush(ctx context.Context) error {
-	sink.start()
+	sink.once.Do(func() { go sink.run() })
 	barrier := make(chan struct{})
 	select {
 	case sink.queue <- captureSinkJob{barrier: barrier}:
@@ -155,16 +156,16 @@ type winrmCaptureGSSDetails struct {
 }
 
 func winrmCaptureEnabled() bool {
-	return strings.TrimSpace(os.Getenv("OPSCTL_DEBUG_WINRM_CAPTURE")) != "" || strings.TrimSpace(os.Getenv("OPSCTL_DEBUG_WINRM_CAPTURE_FILE")) != ""
+	return strings.TrimSpace(os.Getenv(envWinRMCapture)) != "" || strings.TrimSpace(os.Getenv(envWinRMCaptureFile)) != ""
 }
 
 func winrmUnsafeDebugEnabled() bool {
-	value := strings.TrimSpace(os.Getenv("OPSCTL_DEBUG_WINRM_UNSAFE"))
+	value := strings.TrimSpace(os.Getenv(envWinRMUnsafe))
 	return value == "1" || strings.EqualFold(value, "true")
 }
 
 func debugSOAPPayload(direction, phase string, payload []byte) {
-	if strings.TrimSpace(os.Getenv("OPSCTL_DEBUG_WINRM_SOAP")) == "" {
+	if strings.TrimSpace(os.Getenv(envWinRMSOAP)) == "" {
 		return
 	}
 	if len(payload) == 0 {
@@ -376,8 +377,8 @@ func emitWinRMCaptureRecord(exchangeID uint64, direction, phase, representation 
 	}
 	winrmCaptureSink.enqueue(captureSinkJob{
 		encoded:  append([]byte(nil), encoded...),
-		stderr:   strings.TrimSpace(os.Getenv("OPSCTL_DEBUG_WINRM_CAPTURE")) != "",
-		filePath: strings.TrimSpace(os.Getenv("OPSCTL_DEBUG_WINRM_CAPTURE_FILE")),
+		stderr:   strings.TrimSpace(os.Getenv(envWinRMCapture)) != "",
+		filePath: strings.TrimSpace(os.Getenv(envWinRMCaptureFile)),
 	})
 }
 

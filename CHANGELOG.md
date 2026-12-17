@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.1] - 2026-12-17
+
+### Changed
+
+- **Upgrade dependencies:**
+  - Upgraded `github.com/otuschhoff/gokrb5/v9` (`v9.6.0` → `v9.7.0`), `github.com/otuschhoff/adbind/ad` (`v0.65.0` → `v0.65.4`), `github.com/spf13/pflag` (`v1.0.9` → `v1.1.0`), and `golang.org/x/crypto` (`v0.61.0` → `v0.62.0`).
+- **PSRP & Kerberos performance and code quality:**
+  - Reduced allocations in `psrp` by encoding `[]string` directly without `[]any` boxing (`psrp/clixml.go`), using a single backing buffer across fragments in `Fragmenter.Fragment` (`psrp/fragment.go`), and reusing a decode buffer across download chunks (`psrp/copy.go`).
+  - Moved `rawTermGuard` from global state onto `interruptHandler`, unified `ControlMaster` `handleExec` onto `runControlExec`, extracted `validateBootstrapResponse` in `kerberos_session.go`, and replaced repeated ControlMaster IPC and debug env string literals with constants.
+
+### Fixed
+
+- **Enforce TLS 1.2 minimum version:**
+  - Set `MinVersion: tls.VersionTLS12` on HTTP transport TLS configurations (`http.go`, `client_test.go`).
+- **Evict expired PSRP pools in `ControlMaster`:**
+  - Automatically evict pooled PSRP runspace pools when a remote shell expires with WS-Man `InvalidSelectors` (`2150858843`) so subsequent multiplexed commands transparently open a fresh pool (`cmd/winrm/control.go`, `cmd/winrm/errors.go`).
+
 ## [0.5.0] - 2026-12-16
 
 ### Changed
@@ -161,6 +178,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Initial publication of `github.com/otuschhoff/winrm` with pure-Go Kerberos/SPNEGO transport and diagnostics.
 
+[0.5.1]: https://github.com/otuschhoff/winrm/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/otuschhoff/winrm/compare/v0.4.2...v0.5.0
 [0.4.2]: https://github.com/otuschhoff/winrm/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/otuschhoff/winrm/compare/v0.4.0...v0.4.1

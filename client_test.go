@@ -49,7 +49,8 @@ func (r *Requester) Transport(endpoint *Endpoint) error {
 	}
 	transport := &http.Transport{
 		TLSClientConfig: &tls.Config{
-			InsecureSkipVerify: endpoint.Insecure, //nolint:gosec // Test helper mirrors endpoint.Insecure.
+			MinVersion:         tls.VersionTLS12,
+			InsecureSkipVerify: endpoint.Insecure,
 		},
 		ResponseHeaderTimeout: endpoint.Timeout,
 		DialContext:           dialContext,

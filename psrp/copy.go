@@ -490,6 +490,7 @@ type downloadState struct {
 	gotHeader   bool
 	gotFooter   bool
 	transferred int64
+	decodeBuf   []byte
 	err         error
 }
 
@@ -521,11 +522,16 @@ func (d *downloadState) handleOutput(val any) {
 		d.gotFooter = true
 		return
 	}
-	decoded, err := base64.StdEncoding.DecodeString(trimmed)
+	maxDecoded := base64.StdEncoding.DecodedLen(len(trimmed))
+	if cap(d.decodeBuf) < maxDecoded {
+		d.decodeBuf = make([]byte, maxDecoded)
+	}
+	n, err := base64.StdEncoding.Decode(d.decodeBuf[:maxDecoded], []byte(trimmed))
 	if err != nil {
 		d.err = fmt.Errorf("decode download chunk: %w", err)
 		return
 	}
+	decoded := d.decodeBuf[:n]
 	if _, err := d.dst.Write(decoded); err != nil {
 		d.err = fmt.Errorf("write local destination: %w", err)
 		return

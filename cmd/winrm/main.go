@@ -53,7 +53,7 @@ const (
 )
 
 // version is overridable at build time via -ldflags "-X main.version=...".
-var version = "0.5.0"
+var version = "0.5.1"
 
 type options struct {
 	host, user, auth, realm, krbConfig, ccache, passwordFile string
@@ -877,7 +877,7 @@ func runMain() int {
 			select {
 			case sig := <-signals:
 				if isTerminateSignal(sig) {
-					restoreActiveRawTerminal()
+					interrupts.rawTerm.restore()
 					cancel()
 					continue
 				}

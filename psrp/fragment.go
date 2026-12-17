@@ -84,10 +84,16 @@ func (f *Fragmenter) Fragment(payload []byte) ([][]byte, error) {
 	}
 
 	count := (len(payload) + maxBlob - 1) / maxBlob
+	backing := make([]byte, count*FragmentHeaderLength+len(payload))
 	result := make([][]byte, 0, count)
+	offset := 0
 	for i := range count {
 		start := i * maxBlob
 		end := min(start+maxBlob, len(payload))
+		blob := payload[start:end]
+		if len(blob) > math.MaxUint32 {
+			return nil, fmt.Errorf("fragment blob length %d exceeds uint32", len(blob))
+		}
 		var flags uint8
 		if i == 0 {
 			flags |= FragmentFlagStart
@@ -95,16 +101,15 @@ func (f *Fragmenter) Fragment(payload []byte) ([][]byte, error) {
 		if i == count-1 {
 			flags |= FragmentFlagEnd
 		}
-		wire, err := (Fragment{
-			ObjectID:   objectID,
-			FragmentID: uint64(i),
-			Flags:      flags,
-			Blob:       payload[start:end],
-		}).MarshalBinary()
-		if err != nil {
-			return nil, err
-		}
+		fragLen := FragmentHeaderLength + len(blob)
+		wire := backing[offset : offset+fragLen : offset+fragLen]
+		binary.BigEndian.PutUint64(wire[0:8], objectID)
+		binary.BigEndian.PutUint64(wire[8:16], uint64(i))
+		wire[16] = flags
+		binary.BigEndian.PutUint32(wire[17:21], uint32(len(blob))) //nolint:gosec // Bounded by math.MaxUint32 check above.
+		copy(wire[FragmentHeaderLength:], blob)
 		result = append(result, wire)
+		offset += fragLen
 	}
 	return result, nil
 }

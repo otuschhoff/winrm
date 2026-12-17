@@ -261,8 +261,17 @@ func httpStatusSummary(status int) string {
 	}
 }
 
+const (
+	wsmanCodeAccessDenied     = "5"
+	wsmanHRESULTAccessDenied  = "2147942405"
+	wsmanHexAccessDenied      = "0x80070005"
+	wsmanCodeInvalidSelectors = "2150858843"
+)
+
 func isAccessDenied(fault *winrm.SOAPFaultError) bool {
-	return fault.WSManCode == "5" || fault.WSManCode == "2147942405" || strings.EqualFold(fault.WSManCode, "0x80070005")
+	return fault.WSManCode == wsmanCodeAccessDenied ||
+		fault.WSManCode == wsmanHRESULTAccessDenied ||
+		strings.EqualFold(fault.WSManCode, wsmanHexAccessDenied)
 }
 
 func isCancellationOnly(err error) bool {

@@ -242,15 +242,11 @@ func (e *clixmlEncoder) encodeValue(name string, value any, depth int) error {
 	case *PSObject:
 		return e.encodePSObject(name, v, depth)
 	case []any:
-		return e.encodeList(name, v, depth)
+		return e.encodePSObject(name, &PSObject{List: v}, depth)
 	case []string:
-		items := make([]any, len(v))
-		for i, s := range v {
-			items[i] = s
-		}
-		return e.encodeList(name, items, depth)
+		return e.encodeStringList(name, v)
 	case map[string]any:
-		return e.encodeDictionary(name, v, depth)
+		return e.encodePSObject(name, &PSObject{Dictionary: v}, depth)
 	default:
 		return fmt.Errorf("unsupported CLIXML value type %T", value)
 	}
@@ -378,12 +374,19 @@ func (e *clixmlEncoder) encodeListBody(items []any, depth int) error {
 	return nil
 }
 
-func (e *clixmlEncoder) encodeList(name string, items []any, depth int) error {
-	return e.encodePSObject(name, &PSObject{List: items}, depth)
-}
-
-func (e *clixmlEncoder) encodeDictionary(name string, dict map[string]any, depth int) error {
-	return e.encodePSObject(name, &PSObject{Dictionary: dict}, depth)
+func (e *clixmlEncoder) encodeStringList(name string, items []string) error {
+	refID := e.nextID
+	e.nextID++
+	e.w.WriteString("<Obj")
+	e.writeNameAttr(name)
+	e.w.WriteString(` RefId="`)
+	e.w.WriteString(strconv.Itoa(refID))
+	e.w.WriteString(`"><LST>`)
+	for _, s := range items {
+		e.writeTaggedText("S", "", EncodeCLIXMLString(s))
+	}
+	e.w.WriteString("</LST></Obj>")
+	return nil
 }
 
 func (e *clixmlEncoder) encodeNamedMap(tag string, m map[string]any, depth int) error {

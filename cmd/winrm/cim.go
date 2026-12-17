@@ -120,9 +120,10 @@ func runCIMInteractive(
 	state.cimFormat = normalizeCIMFormat(state.cimFormat)
 
 	return runInteractiveREPL(ctx, stdin, stdout, stderr, replConfig{
-		name:   "CIM",
-		opts:   o,
-		prompt: func() string { return formatCIMPrompt(state) },
+		name:       "CIM",
+		opts:       o,
+		interrupts: interrupts,
+		prompt:     func() string { return formatCIMPrompt(state) },
 		isExit: func(line string) bool {
 			return strings.EqualFold(line, "exit") || strings.EqualFold(line, "quit")
 		},

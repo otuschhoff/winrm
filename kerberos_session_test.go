@@ -169,7 +169,7 @@ func TestKerberosSessionTracksRealHTTPConnection(t *testing.T) {
 		state: kerberosSessionCredentialsReady, endpoint: server.URL + "/wsman", spn: "HTTP/host.example.test",
 		httpClient: server.Client(),
 	}
-	session.bootstrap = newFixtureSessionBootstrap(session, func() gssapi.ContextMechanism {
+	setFixtureSessionBootstrap(session, func() gssapi.ContextMechanism {
 		return &fixtureContextMechanism{context: fixtureSecurityContext(t)}
 	})
 	if err := session.establishForTest(); err != nil {
@@ -688,11 +688,8 @@ func (session *kerberosSession) establishForTest() error {
 	return session.establishLocked(context.Background())
 }
 
-func newFixtureSessionBootstrap(
-	session *kerberosSession,
-	factory spnego.ContextMechanismFactory,
-) func(context.Context) (*spnego.HTTPSession, *http.Response, error) {
-	return func(ctx context.Context) (*spnego.HTTPSession, *http.Response, error) {
+func setFixtureSessionBootstrap(session *kerberosSession, factory spnego.ContextMechanismFactory) {
+	session.bootstrap = func(ctx context.Context) (*spnego.HTTPSession, *http.Response, error) {
 		return spnego.BootstrapHTTPSession(
 			ctx,
 			session.httpClient,
@@ -715,7 +712,7 @@ func newFixtureKerberosSession(transport http.RoundTripper, factory spnego.Conte
 		httpClient: httpClient,
 	}
 	if factory != nil {
-		session.bootstrap = newFixtureSessionBootstrap(session, factory)
+		setFixtureSessionBootstrap(session, factory)
 	}
 	return session
 }

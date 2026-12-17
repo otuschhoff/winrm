@@ -24,6 +24,16 @@ const (
 	controlSocketDirMode  = 0o700
 	controlDialTimeout    = 5 * time.Second
 	controlChunkSize      = 32 << 10
+
+	controlMsgCheck       = "check"
+	controlMsgExit        = "exit"
+	controlMsgStop        = "stop"
+	controlMsgExec        = "exec"
+	controlReplyTypeOK    = "ok"
+	controlReplyTypeError = "error"
+	controlReplyTypeExit  = "exit"
+	controlStreamStdout   = "stdout"
+	controlStreamStderr   = "stderr"
 )
 
 type controlMsg struct {
@@ -76,10 +86,10 @@ type controlReply struct {
 
 func exitReply(code int, err error) controlReply {
 	if err == nil {
-		return controlReply{Type: "exit", Code: code}
+		return controlReply{Type: controlReplyTypeExit, Code: code}
 	}
 	return controlReply{
-		Type:    "exit",
+		Type:    controlReplyTypeExit,
 		Code:    code,
 		Summary: summarizeCLIError(err),
 		Message: err.Error(),
@@ -277,15 +287,15 @@ func (s *controlMasterServer) handleConn(conn net.Conn) {
 		return
 	}
 	switch msg.Type {
-	case "check":
+	case controlMsgCheck:
 		s.mu.Lock()
 		active := s.active
 		s.mu.Unlock()
-		_ = send(controlReply{Type: "ok", PID: os.Getpid(), Host: s.host, User: s.user, Active: active})
-	case "exit", "stop":
-		_ = send(controlReply{Type: "ok", PID: os.Getpid()})
+		_ = send(controlReply{Type: controlReplyTypeOK, PID: os.Getpid(), Host: s.host, User: s.user, Active: active})
+	case controlMsgExit, controlMsgStop:
+		_ = send(controlReply{Type: controlReplyTypeOK, PID: os.Getpid()})
 		go s.stop()
-	case "exec":
+	case controlMsgExec:
 		switch msg.Shell {
 		case shellPSRP:
 			s.handlePSRPExec(msg, dec, send)
@@ -299,41 +309,29 @@ func (s *controlMasterServer) handleConn(conn net.Conn) {
 			s.handleExec(msg, dec, send)
 		}
 	default:
-		_ = send(controlReply{Type: "error", Message: fmt.Sprintf("unsupported control message %q", msg.Type)})
+		_ = send(controlReply{Type: controlReplyTypeError, Message: fmt.Sprintf("unsupported control message %q", msg.Type)})
 	}
 }
 
 func (s *controlMasterServer) handleExec(msg controlMsg, dec *json.Decoder, send func(controlReply) error) {
-	s.trackActive(1)
-	defer s.trackActive(-1)
+	s.runControlExec(dec, send, func(execCtx context.Context, stdinR *io.PipeReader, stdoutW, stderrW io.Writer, childInterrupts *interruptHandler) (int, error) {
+		shell, err := s.client.CreateShellWithOptions(execCtx, winrm.ShellOptions{
+			Env:              msg.Env,
+			WorkingDirectory: msg.WorkDir,
+			IdleTimeout:      msg.IdleTimeout,
+		})
+		if err != nil {
+			return exitCodeGeneral, fmt.Errorf("create remote shell: %w", err)
+		}
+		defer func() { _ = shell.Close() }()
 
-	execCtx, cancel := context.WithCancel(s.ctx)
-	defer cancel()
-
-	shell, err := s.client.CreateShellWithOptions(execCtx, winrm.ShellOptions{
-		Env:              msg.Env,
-		WorkingDirectory: msg.WorkDir,
-		IdleTimeout:      msg.IdleTimeout,
+		cmd, err := shell.ExecuteWithContext(execCtx, msg.Command)
+		if err != nil {
+			return exitCodeGeneral, fmt.Errorf("execute remote command: %w", err)
+		}
+		defer childInterrupts.push(forwardInterrupt(execCtx, cmd.InterruptWithContext, stderrW))()
+		return streamCommand(execCtx, cmd, stdinR, stdoutW, stderrW)
 	})
-	if err != nil {
-		_ = send(exitReply(exitCodeGeneral, err))
-		return
-	}
-	defer func() { _ = shell.Close() }()
-
-	cmd, err := shell.ExecuteWithContext(execCtx, msg.Command)
-	if err != nil {
-		_ = send(exitReply(exitCodeGeneral, err))
-		return
-	}
-
-	stdinR, stdinW := io.Pipe()
-	go pumpControlClientInput(execCtx, dec, stdinW, cmd.InterruptWithContext, cancel)
-
-	stdoutW := &controlStreamWriter{streamType: "stdout", send: send}
-	stderrW := &controlStreamWriter{streamType: "stderr", send: send}
-	code, runErr := streamCommand(execCtx, cmd, stdinR, stdoutW, stderrW)
-	_ = send(exitReply(code, runErr))
 }
 
 func (s *controlMasterServer) getOrOpenPSRPPool(ctx context.Context, cfgName string) (*pooledPSRP, error) {
@@ -387,10 +385,29 @@ func (s *controlMasterServer) runControlExec(
 		return nil
 	}, cancel)
 
-	stdoutW := &controlStreamWriter{streamType: "stdout", send: send}
-	stderrW := &controlStreamWriter{streamType: "stderr", send: send}
+	stdoutW := &controlStreamWriter{streamType: controlStreamStdout, send: send}
+	stderrW := &controlStreamWriter{streamType: controlStreamStderr, send: send}
 	code, runErr := fn(execCtx, stdinR, stdoutW, stderrW, childInterrupts)
 	_ = send(exitReply(code, runErr))
+}
+
+func (s *controlMasterServer) evictPSRPPool(cfgName string, target *pooledPSRP) {
+	key := strings.TrimSpace(cfgName)
+	if key == "" {
+		key = psrp.DefaultConfiguration
+	}
+	s.mu.Lock()
+	if s.psrpPools[key] == target {
+		delete(s.psrpPools, key)
+	}
+	s.mu.Unlock()
+}
+
+func isExpiredRemoteShellError(err error) bool {
+	if fault, ok := errors.AsType[*winrm.SOAPFaultError](err); ok && fault.WSManCode == wsmanCodeInvalidSelectors {
+		return true
+	}
+	return false
 }
 
 func (s *controlMasterServer) handlePSRPExec(msg controlMsg, dec *json.Decoder, send func(controlReply) error) {
@@ -403,7 +420,7 @@ func (s *controlMasterServer) handlePSRPExec(msg controlMsg, dec *json.Decoder, 
 		// multiplexed clients do not race on the pool's WS-Man Receive / Defragmenter.
 		entry.mu.Lock()
 		defer entry.mu.Unlock()
-		return runPSRPSession(execCtx, entry.pool, options{
+		code, runErr := runPSRPSession(execCtx, entry.pool, options{
 			host:          s.host,
 			shell:         shellPSRP,
 			configuration: msg.Configuration,
@@ -414,6 +431,10 @@ func (s *controlMasterServer) handlePSRPExec(msg controlMsg, dec *json.Decoder, 
 			psrpParams:    msg.Params,
 			escapeChar:    "none",
 		}, stdinR, stdoutW, stderrW, childInterrupts)
+		if isExpiredRemoteShellError(runErr) {
+			s.evictPSRPPool(msg.Configuration, entry)
+		}
+		return code, runErr
 	})
 }
 

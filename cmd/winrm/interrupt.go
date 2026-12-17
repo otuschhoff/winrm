@@ -46,15 +46,10 @@ func (g *rawTermGuard) restore() {
 	}
 }
 
-var activeRawTerm rawTermGuard
-
-func restoreActiveRawTerminal() {
-	activeRawTerm.restore()
-}
-
 type interruptHandler struct {
-	mu     sync.Mutex
-	handle func()
+	mu      sync.Mutex
+	handle  func()
+	rawTerm rawTermGuard
 }
 
 func (h *interruptHandler) set(handle func()) {
@@ -150,32 +145,51 @@ func (c *ctrlCTrackingReader) consumeCtrlC() bool {
 	return v
 }
 
-func readRawTerminalLine(fd int, tracker *ctrlCTrackingReader, t *term.Terminal, out io.Writer) (line string, interrupted, eof bool, err error) {
-	if _, err := activeRawTerm.enter(fd); err != nil {
-		return "", false, false, err
+type terminalLineResult struct {
+	line        string
+	interrupted bool
+	eof         bool
+}
+
+func readRawTerminalLine(guard *rawTermGuard, fd int, tracker *ctrlCTrackingReader, t *term.Terminal, out io.Writer) (terminalLineResult, error) {
+	if _, err := guard.enter(fd); err != nil {
+		return terminalLineResult{}, err
 	}
 	line, readErr := t.ReadLine()
-	activeRawTerm.restore()
+	guard.restore()
 	if tracker != nil && tracker.consumeCtrlC() {
 		_, _ = io.WriteString(out, "^C\n")
-		return "", true, false, nil
+		return terminalLineResult{interrupted: true}, nil
 	}
 	if errors.Is(readErr, io.EOF) {
-		return "", false, true, nil
+		return terminalLineResult{eof: true}, nil
 	}
 	if readErr != nil {
-		return "", false, false, fmt.Errorf("read terminal line: %w", readErr)
+		return terminalLineResult{}, fmt.Errorf("read terminal line: %w", readErr)
 	}
-	return line, false, false, nil
+	return terminalLineResult{line: line}, nil
 }
 
 type replConfig struct {
 	name          string
 	opts          options
+	interrupts    *interruptHandler
 	prompt        func() string
 	isExit        func(string) bool
 	setupTerminal func(ctx context.Context, t *term.Terminal)
 	execLine      func(ctx context.Context, line string) (int, error)
+}
+
+func execREPLLine(ctx context.Context, line string, cfg replConfig, stderr io.Writer) (int, bool, error) {
+	code, err := cfg.execLine(ctx, line)
+	if err == nil {
+		return code, false, nil
+	}
+	if ctx.Err() != nil {
+		return exitCodeInterrupt, true, ctx.Err()
+	}
+	_, _ = fmt.Fprintln(stderr, err.Error())
+	return code, false, nil
 }
 
 func runInteractiveREPL(
@@ -199,23 +213,17 @@ func runInteractiveREPL(
 	lastCode := 0
 	for {
 		line, ok := readNextPSRPLine(scanner, stdout, cfg.prompt(), isTTY)
-		if !ok || sessionCtx.Err() != nil {
+		if !ok || sessionCtx.Err() != nil || cfg.isExit(line) {
 			break
 		}
 		if line == "" {
 			continue
 		}
-		if cfg.isExit(line) {
-			break
+		code, stop, err := execREPLLine(sessionCtx, line, cfg, stderr)
+		if stop {
+			return code, err
 		}
-		code, err := cfg.execLine(sessionCtx, line)
 		lastCode = code
-		if err != nil {
-			if sessionCtx.Err() != nil {
-				return exitCodeInterrupt, sessionCtx.Err()
-			}
-			_, _ = fmt.Fprintln(stderr, err.Error())
-		}
 	}
 	if err := scanner.Err(); err != nil && sessionCtx.Err() == nil {
 		return exitCodeGeneral, withOperation("read "+cfg.name+" stdin", "Could not read local stdin.", err)
@@ -238,35 +246,33 @@ func runInteractiveREPLTTY(
 	if cfg.setupTerminal != nil {
 		cfg.setupTerminal(ctx, t)
 	}
+	guard := new(rawTermGuard)
+	if cfg.interrupts != nil {
+		guard = &cfg.interrupts.rawTerm
+	}
 	lastCode := 0
 	for ctx.Err() == nil {
 		t.SetPrompt(cfg.prompt())
-		line, interrupted, eof, err := readRawTerminalLine(fd, tracker, t, stdout)
-		if interrupted {
+		res, err := readRawTerminalLine(guard, fd, tracker, t, stdout)
+		if res.interrupted {
 			lastCode = exitCodeInterrupt
 			continue
-		}
-		if eof {
-			break
 		}
 		if err != nil {
 			return exitCodeGeneral, withOperation("read "+cfg.name+" terminal", "Could not read from the interactive terminal.", err)
 		}
-		trimmed := strings.TrimSpace(line)
+		trimmed := strings.TrimSpace(res.line)
+		if res.eof || cfg.isExit(trimmed) {
+			break
+		}
 		if trimmed == "" {
 			continue
 		}
-		if cfg.isExit(trimmed) {
-			break
+		code, stop, runErr := execREPLLine(ctx, trimmed, cfg, stderr)
+		if stop {
+			return code, runErr
 		}
-		code, runErr := cfg.execLine(ctx, trimmed)
 		lastCode = code
-		if runErr != nil {
-			if ctx.Err() != nil {
-				return exitCodeInterrupt, ctx.Err()
-			}
-			_, _ = fmt.Fprintln(stderr, runErr.Error())
-		}
 	}
 	if ctx.Err() != nil {
 		return exitCodeInterrupt, ctx.Err()

@@ -62,10 +62,12 @@ func (*failingContextMechanism) OID() asn1.ObjectIdentifier {
 	return gssapi.OIDKRB5.OID()
 }
 
+//nolint:ireturn // Implements gssapi.ContextMechanism.
 func (m *failingContextMechanism) InitSecContext(string, []byte, ...gssapi.MechanismOption) ([]byte, gssapi.Context, bool, error) {
 	return nil, nil, false, m.err
 }
 
+//nolint:ireturn // Implements gssapi.ContextMechanism.
 func (m *failingContextMechanism) AcceptSecContext([]byte, ...gssapi.MechanismOption) ([]byte, gssapi.Context, bool, error) {
 	return nil, nil, false, m.err
 }
@@ -197,31 +199,31 @@ func newKerberosCredentialClient(owner *ClientKerberos) (*client.Client, error) 
 	}
 	authOpts := append(append([]client.Option(nil), ccacheOpts...), client.AssumePreAuthentication(true))
 	if owner.KrbCCacheData != nil {
-		krbClient, err := client.NewFromCCache(owner.KrbCCacheData, cfg, ccacheOpts...)
-		if err != nil {
-			return nil, fmt.Errorf("create Kerberos client from in-memory ccache: %w", err)
+		krbClient, ccacheErr := client.NewFromCCache(owner.KrbCCacheData, cfg, ccacheOpts...)
+		if ccacheErr != nil {
+			return nil, fmt.Errorf("create Kerberos client from in-memory ccache: %w", ccacheErr)
 		}
 		return krbClient, nil
 	}
 	if owner.KrbCCache != "" {
-		cache, err := credentials.LoadCCache(owner.KrbCCache)
-		if err != nil {
-			return nil, fmt.Errorf("load ccache file %q: %w", owner.KrbCCache, err)
+		cache, loadErr := credentials.LoadCCache(owner.KrbCCache)
+		if loadErr != nil {
+			return nil, fmt.Errorf("load ccache file %q: %w", owner.KrbCCache, loadErr)
 		}
-		krbClient, err := client.NewFromCCache(cache, cfg, ccacheOpts...)
-		if err != nil {
-			return nil, fmt.Errorf("create Kerberos client from ccache file %q: %w", owner.KrbCCache, err)
+		krbClient, ccacheErr := client.NewFromCCache(cache, cfg, ccacheOpts...)
+		if ccacheErr != nil {
+			return nil, fmt.Errorf("create Kerberos client from ccache file %q: %w", owner.KrbCCache, ccacheErr)
 		}
 		return krbClient, nil
 	}
 	if owner.KrbKeytab != "" {
-		kt, err := keytab.Load(owner.KrbKeytab)
-		if err != nil {
-			return nil, fmt.Errorf("read keytab file %q: %w", owner.KrbKeytab, err)
+		kt, ktErr := keytab.Load(owner.KrbKeytab)
+		if ktErr != nil {
+			return nil, fmt.Errorf("read keytab file %q: %w", owner.KrbKeytab, ktErr)
 		}
-		krbClient, err := client.NewWithKeytab(owner.Username, owner.Realm, kt, cfg, authOpts...)
-		if err != nil {
-			return nil, fmt.Errorf("create Kerberos client from keytab: %w", err)
+		krbClient, clientErr := client.NewWithKeytab(owner.Username, owner.Realm, kt, cfg, authOpts...)
+		if clientErr != nil {
+			return nil, fmt.Errorf("create Kerberos client from keytab: %w", clientErr)
 		}
 		return krbClient, nil
 	}
@@ -349,7 +351,7 @@ func (session *kerberosSession) messageFramerLocked(maxPlaintextSize int) (*spne
 	}
 	framer, err := spnego.NewSessionMessageFramer(session.protector, soapXMLContentType, maxPlaintextSize)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("create SPNEGO session message framer: %w", err)
 	}
 	session.framer = framer
 	session.framerMaxSize = maxPlaintextSize
@@ -392,7 +394,7 @@ func (session *kerberosSession) postEncryptedLocked(ctx context.Context, message
 func (session *kerberosSession) newBootstrapRequest(ctx context.Context) (*http.Request, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, session.endpoint, nil)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("create Kerberos bootstrap request: %w", err)
 	}
 	request.Header.Set("Content-Type", soapXMLContentType)
 	return request, nil
@@ -424,31 +426,40 @@ func (session *kerberosSession) establishLocked(ctx context.Context) error {
 		}
 		return &KerberosError{Stage: stage, Err: err}
 	}
-
-	bootstrapBody, bodyErr := readBoundedBody(response.Body, kerberosMaxBootstrapBody)
-	debugHTTPResponseBody(bootstrapBody, bodyErr)
-	emitWinRMCaptureRecord(exchangeID, "response", "bootstrap", "final_packet", bootstrapBody, response.Request, response.StatusCode, response.Header.Get("Content-Type"), response.Header)
-	emitWinRMCaptureRecord(exchangeID, "response", "bootstrap", "unencrypted_payload", bootstrapBody, response.Request, response.StatusCode, response.Header.Get("Content-Type"), response.Header)
-	if bodyErr != nil {
-		_ = httpSession.Close()
+	protector, validateErr := validateBootstrapResponse(exchangeID, httpSession, response)
+	if validateErr != nil {
+		if httpSession != nil {
+			_ = httpSession.Close()
+		}
 		session.state = kerberosSessionInvalid
-		return &KerberosError{Stage: kerberosStageHTTP, StatusCode: response.StatusCode, Err: bodyErr}
-	}
-	if response.StatusCode != http.StatusOK {
-		_ = httpSession.Close()
-		session.state = kerberosSessionInvalid
-		return &KerberosError{Stage: kerberosStageHTTP, StatusCode: response.StatusCode, Err: errors.New("kerberos bootstrap did not return HTTP 200")}
-	}
-	protector, ok := httpSession.Context().(gssapi.SplitMessageProtector)
-	if !ok || protector == nil {
-		_ = httpSession.Close()
-		session.state = kerberosSessionInvalid
-		return &KerberosError{Stage: kerberosStageNegotiate, StatusCode: response.StatusCode, Err: errors.New("HTTP 200 response did not establish a split-wrap GSS security context")}
+		return validateErr
 	}
 	session.httpSession = httpSession
 	session.protector = protector
 	session.state = kerberosSessionEstablished
 	return nil
+}
+
+//nolint:ireturn // Returns the established gssapi.SplitMessageProtector interface from gokrb5/v9.
+func validateBootstrapResponse(exchangeID uint64, httpSession *spnego.HTTPSession, response *http.Response) (gssapi.SplitMessageProtector, error) {
+	if response == nil || response.Body == nil {
+		return nil, &KerberosError{Stage: kerberosStageHTTP, Err: errors.New("kerberos bootstrap returned nil HTTP response")}
+	}
+	bootstrapBody, bodyErr := readBoundedBody(response.Body, kerberosMaxBootstrapBody)
+	debugHTTPResponseBody(bootstrapBody, bodyErr)
+	emitWinRMCaptureRecord(exchangeID, "response", "bootstrap", "final_packet", bootstrapBody, response.Request, response.StatusCode, response.Header.Get("Content-Type"), response.Header)
+	emitWinRMCaptureRecord(exchangeID, "response", "bootstrap", "unencrypted_payload", bootstrapBody, response.Request, response.StatusCode, response.Header.Get("Content-Type"), response.Header)
+	if bodyErr != nil {
+		return nil, &KerberosError{Stage: kerberosStageHTTP, StatusCode: response.StatusCode, Err: bodyErr}
+	}
+	if response.StatusCode != http.StatusOK {
+		return nil, &KerberosError{Stage: kerberosStageHTTP, StatusCode: response.StatusCode, Err: errors.New("kerberos bootstrap did not return HTTP 200")}
+	}
+	protector, ok := httpSession.Context().(gssapi.SplitMessageProtector)
+	if !ok || protector == nil {
+		return nil, &KerberosError{Stage: kerberosStageNegotiate, StatusCode: response.StatusCode, Err: errors.New("HTTP 200 response did not establish a split-wrap GSS security context")}
+	}
+	return protector, nil
 }
 
 func (session *kerberosSession) postPlaintextLocked(ctx context.Context, message string, maxBodySize int) (string, error) {
