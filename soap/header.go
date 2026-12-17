@@ -86,6 +86,9 @@ func (sh *SoapHeader) ResourceURI(resourceURI string) *SoapHeader {
 
 // AddOption appends a single WS-Man OptionSet option.
 func (sh *SoapHeader) AddOption(option *HeaderOption) *SoapHeader {
+	if option == nil {
+		return sh
+	}
 	sh.options = append(sh.options, *option)
 	return sh
 }

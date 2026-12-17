@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.5] - 2026-12-17
+
+### Changed
+
+- **Buffer pooling & allocation reductions:**
+  - Added size-capped `sync.Pool` pools (`soapBuilderPool` in `soap/dom.go`, `psrpBufPool` in `psrp/clixml.go` and `psrp/wsman_transport.go`) to reuse XML serialization and WS-Man request buffers across calls.
+  - Added a zero-allocation fast path in `psrp.EncodeCLIXMLString` (using `utf8.DecodeRuneInString`), replaced `fmt.Fprintf` in `writeCLIXMLEscapedRune` with a 7-byte stack array + hex table, and eliminated the unconditional payload copy in `psrp.DecodeMessage` (`psrp/clixml.go`, `psrp/message.go`).
+  - Kept bookmark extraction and `xml.Unmarshal` on `[]byte` internally (`extractBookmarkBytes`), converting to `string` once for `BookmarkList.RawXML` (`eventing/bookmark.go`).
+
+### Fixed
+
+- **Queueing, backpressure & concurrency safety:**
+  - Bounded `ControlMaster` concurrent connections with a 64-slot semaphore (`controlMaxConnections`) and added a locked `stopped` flag so `armIdleTimer`/`trackActive` cannot re-arm an idle timer after shutdown begins (`cmd/winrm/control.go`).
+  - Serialized `RunspacePool` WS-Man `Receive` + `Defragmenter` processing via `receiveMu` / `receiveAndProcess` (`psrp/runspace.go`, `psrp/pipeline.go`, `psrp/crypto.go`).
+  - Capped `OPSCTL_DEBUG_WINRM_SOAP` formatted output to 64 KiB (`winrmCapturePayloadLimit`) with a `truncated` indicator (`debug_capture.go`).
+- **Security & input bounds:**
+  - Validated CLI config files via `os.Lstat` (rejecting symlinks, non-regular files, and group/world-writable modes on Unix) and added an explicit parse diagnostic for `Include` directives (`cmd/winrm/config.go`).
+  - Enforced maximum input byte caps on `wsman.ParseEnvelope` (16 MiB), `eventing.ParseEventXML` (4 MiB), and `eventing.ParseBookmark`/`ExtractBookmarkFromXML` (1 MiB) (`wsman/envelope.go`, `eventing/event.go`, `eventing/bookmark.go`).
+  - Guarded `(*soap.SoapHeader).AddOption(nil)` against nil pointer dereference (`soap/header.go`).
+
 ## [0.5.4] - 2026-12-17
 
 ### Added
@@ -245,6 +265,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Initial publication of `github.com/otuschhoff/winrm` with pure-Go Kerberos/SPNEGO transport and diagnostics.
 
+[0.5.5]: https://github.com/otuschhoff/winrm/compare/v0.5.4...v0.5.5
 [0.5.4]: https://github.com/otuschhoff/winrm/compare/v0.5.3...v0.5.4
 [0.5.3]: https://github.com/otuschhoff/winrm/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/otuschhoff/winrm/compare/v0.5.1...v0.5.2

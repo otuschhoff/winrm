@@ -37,24 +37,29 @@ type xmlBookmarkEntry struct {
 }
 
 // ParseBookmark parses an MS-EVEN6 bookmark XML string (either a bare
+const maxBookmarkXMLBytes = 1 << 20
+
 // <BookmarkList>...</BookmarkList> or wrapped inside <w:Bookmark>...</w:Bookmark>)
 // into a BookmarkList.
 func ParseBookmark(raw string) (*BookmarkList, error) {
+	if len(raw) > maxBookmarkXMLBytes {
+		return nil, fmt.Errorf("bookmark XML size %d exceeds maximum %d bytes", len(raw), maxBookmarkXMLBytes)
+	}
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return nil, errors.New("empty bookmark XML")
 	}
 
-	canonical, err := ExtractBookmarkFromXML([]byte(trimmed))
+	canonicalBytes, err := extractBookmarkBytes([]byte(trimmed))
 	if err != nil {
 		return nil, err
 	}
-	if canonical == "" {
+	if len(canonicalBytes) == 0 {
 		return nil, errors.New("bookmark XML does not contain a <BookmarkList> element")
 	}
 
 	var parsed xmlBookmarkList
-	if err := xml.Unmarshal([]byte(canonical), &parsed); err != nil {
+	if err := xml.Unmarshal(canonicalBytes, &parsed); err != nil {
 		return nil, fmt.Errorf("decode BookmarkList XML: %w", err)
 	}
 
@@ -68,7 +73,7 @@ func ParseBookmark(raw string) (*BookmarkList, error) {
 	}
 	return &BookmarkList{
 		Entries: entries,
-		RawXML:  canonical,
+		RawXML:  string(canonicalBytes),
 	}, nil
 }
 
@@ -101,9 +106,20 @@ func convertBookmarkEntry(idx int, item xmlBookmarkEntry) (BookmarkEntry, error)
 // body) and returns its exact XML slice. Returns ("", nil) if no BookmarkList
 // is present.
 func ExtractBookmarkFromXML(raw []byte) (string, error) {
+	b, err := extractBookmarkBytes(raw)
+	if err != nil || len(b) == 0 {
+		return "", err
+	}
+	return string(b), nil
+}
+
+func extractBookmarkBytes(raw []byte) ([]byte, error) {
+	if len(raw) > maxBookmarkXMLBytes {
+		return nil, fmt.Errorf("bookmark XML size %d exceeds maximum %d bytes", len(raw), maxBookmarkXMLBytes)
+	}
 	trimmed := bytes.TrimPrefix(bytes.TrimSpace(raw), []byte{0xEF, 0xBB, 0xBF})
 	if len(trimmed) == 0 {
-		return "", nil
+		return nil, nil
 	}
 
 	dec := xml.NewDecoder(bytes.NewReader(trimmed))
@@ -111,16 +127,16 @@ func ExtractBookmarkFromXML(raw []byte) (string, error) {
 		startOffset := dec.InputOffset()
 		tok, err := dec.Token()
 		if errors.Is(err, io.EOF) {
-			return "", nil
+			return nil, nil
 		}
 		if err != nil {
-			return "", fmt.Errorf("scan XML for BookmarkList: %w", err)
+			return nil, fmt.Errorf("scan XML for BookmarkList: %w", err)
 		}
 		se, ok := tok.(xml.StartElement)
 		if !ok || se.Name.Local != "BookmarkList" {
 			continue
 		}
-		return sliceSkippedElement(dec, trimmed, startOffset)
+		return sliceSkippedElementBytes(dec, trimmed, startOffset)
 	}
 }
 

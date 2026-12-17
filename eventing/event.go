@@ -133,11 +133,16 @@ type xmlRenderingInfo struct {
 	Keywords []string `xml:"Keywords>Keyword"`
 }
 
+const maxEventXMLBytes = 4 << 20
+
 // ParseEventXML decodes a Windows Event Log <Event> XML document into an *Event.
 // It accepts either a direct <Event>...</Event> element or an outer wrapper
 // element whose character data contains an XML-escaped <Event>...</Event> string
 // (as returned by Windows WinRM in certain ContentFormat modes).
 func ParseEventXML(raw []byte) (*Event, error) {
+	if len(raw) > maxEventXMLBytes {
+		return nil, fmt.Errorf("event XML size %d exceeds maximum %d bytes", len(raw), maxEventXMLBytes)
+	}
 	trimmed := bytes.TrimPrefix(bytes.TrimSpace(raw), []byte{0xEF, 0xBB, 0xBF})
 	if len(trimmed) == 0 {
 		return nil, errors.New("empty event XML")

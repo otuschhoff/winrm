@@ -89,10 +89,15 @@ type envelopeParser struct {
 	captureBuf     []byte
 }
 
+const maxEnvelopeBytes = 16 << 20
+
 // ParseEnvelope parses a SOAP 1.2 WS-Management response envelope using a
 // single-pass streaming XML decoder. If the envelope contains a SOAP Fault or
 // fault action, ParseEnvelope returns a *winrm.SOAPFaultError.
 func ParseEnvelope(raw string) (*Response, error) {
+	if len(raw) > maxEnvelopeBytes {
+		return nil, fmt.Errorf("WS-Man SOAP envelope size %d exceeds maximum %d bytes", len(raw), maxEnvelopeBytes)
+	}
 	decoder := xml.NewDecoder(strings.NewReader(raw))
 	p := envelopeParser{raw: raw}
 	for {

@@ -8,8 +8,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf16"
+	"unicode/utf8"
 )
 
 const (
@@ -22,7 +24,26 @@ const (
 	clixmlSurrogateSeqLen = 14 // length of "_xHHHH__xLLLL_"
 	asciiControlLimit     = 0x20
 	bmpMaxRune            = 0xFFFF
+	pooledBufMaxCap       = 64 << 10
 )
+
+var psrpBufPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 512))
+	},
+}
+
+func getPSRPBuf() *bytes.Buffer {
+	buf := psrpBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	return buf
+}
+
+func putPSRPBuf(buf *bytes.Buffer) {
+	if buf.Cap() <= pooledBufMaxCap {
+		psrpBufPool.Put(buf)
+	}
+}
 
 // SecureString represents an encrypted CLIXML <SS> value (base64-encoded ciphertext).
 type SecureString struct {
@@ -109,15 +130,33 @@ func (o *PSObject) IntProperty(name string) (int64, bool) {
 // EncodeCLIXMLString escapes control characters and invalid XML runes using the
 // MS-PSRP _xHHHH_ convention (and escapes literal "_xHHHH_" sequences).
 func EncodeCLIXMLString(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
+	// Fast path: return s directly when no rune or literal _xHHHH_ sequence needs escaping.
+	needsEscape := false
 	for i := 0; i < len(s); {
-		if isCLIXMLEscapeSeq(s[i:]) {
+		if s[i] == '_' && isCLIXMLEscapeSeq(s[i:]) {
+			needsEscape = true
+			break
+		}
+		r, width := utf8.DecodeRuneInString(s[i:])
+		if needsCLIXMLEscape(r) {
+			needsEscape = true
+			break
+		}
+		i += width
+	}
+	if !needsEscape {
+		return s
+	}
+
+	var b strings.Builder
+	b.Grow(len(s) + clixmlEscapeSeqLen)
+	for i := 0; i < len(s); {
+		if s[i] == '_' && isCLIXMLEscapeSeq(s[i:]) {
 			b.WriteString("_x005F_")
 			i++
 			continue
 		}
-		r, width := decodeRuneInString(s[i:])
+		r, width := utf8.DecodeRuneInString(s[i:])
 		if needsCLIXMLEscape(r) {
 			writeCLIXMLEscapedRune(&b, r)
 		} else {
@@ -180,13 +219,6 @@ func isHexDigit(c byte) bool {
 	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
 }
 
-func decodeRuneInString(s string) (rune, int) {
-	for _, r := range s {
-		return r, len(string(r))
-	}
-	return 0, 0
-}
-
 func needsCLIXMLEscape(r rune) bool {
 	if r < asciiControlLimit {
 		return true
@@ -197,27 +229,46 @@ func needsCLIXMLEscape(r rune) bool {
 	return false
 }
 
+const hexUpperDigits = "0123456789ABCDEF"
+
+func writeCLIXMLCodeUnit(b *strings.Builder, u uint16) {
+	var seq [clixmlEscapeSeqLen]byte
+	seq[0] = '_'
+	seq[1] = 'x'
+	seq[2] = hexUpperDigits[(u>>12)&0xF]
+	seq[3] = hexUpperDigits[(u>>8)&0xF]
+	seq[4] = hexUpperDigits[(u>>4)&0xF]
+	seq[5] = hexUpperDigits[u&0xF]
+	seq[6] = '_'
+	b.Write(seq[:])
+}
+
 func writeCLIXMLEscapedRune(b *strings.Builder, r rune) {
 	if r <= bmpMaxRune {
-		_, _ = fmt.Fprintf(b, "_x%04X_", r)
+		writeCLIXMLCodeUnit(b, uint16(r)) //nolint:gosec // Bounded by r <= bmpMaxRune (0xFFFF).
 		return
 	}
 	r1, r2 := utf16.EncodeRune(r)
-	_, _ = fmt.Fprintf(b, "_x%04X__x%04X_", r1, r2)
+	writeCLIXMLCodeUnit(b, uint16(r1)) //nolint:gosec // UTF-16 surrogate fits in uint16.
+	writeCLIXMLCodeUnit(b, uint16(r2)) //nolint:gosec // UTF-16 surrogate fits in uint16.
 }
 
 // MarshalCLIXML encodes a Go value into a single CLIXML XML element (without
 // the outer <Objs> wrapper, matching MS-PSRP message Data payloads).
 func MarshalCLIXML(value any) ([]byte, error) {
-	var b bytes.Buffer
+	buf := getPSRPBuf()
+	defer putPSRPBuf(buf)
+
 	enc := clixmlEncoder{
-		w:    &b,
+		w:    buf,
 		seen: make(map[*PSObject]int),
 	}
 	if err := enc.encodeValue("", value, 0); err != nil {
 		return nil, err
 	}
-	return b.Bytes(), nil
+	out := make([]byte, buf.Len())
+	copy(out, buf.Bytes())
+	return out, nil
 }
 
 type clixmlEncoder struct {

@@ -106,13 +106,11 @@ func DecodeMessage(raw []byte) (*Message, error) {
 		return nil, fmt.Errorf("decode PipelineID: %w", err)
 	}
 	payload := bytes.TrimPrefix(raw[MessageHeaderLength:], []byte{0xEF, 0xBB, 0xBF})
-	data := make([]byte, len(payload))
-	copy(data, payload)
 	return &Message{
 		Destination:    dest,
 		Type:           msgType,
 		RunspacePoolID: rpID,
 		PipelineID:     plID,
-		Data:           data,
+		Data:           payload[:len(payload):len(payload)],
 	}, nil
 }

@@ -47,6 +47,7 @@ type RunspacePool struct {
 	defrag     *Defragmenter
 	host       HostUI
 
+	receiveMu        sync.Mutex
 	mu               sync.Mutex
 	state            RunspacePoolState
 	closed           bool
@@ -197,17 +198,28 @@ func (p *RunspacePool) RunScript(ctx context.Context, script string) (*PipelineR
 	return pl.Invoke(ctx)
 }
 
+func (p *RunspacePool) receiveAndProcess(ctx context.Context, commandID string, onPipeline func(*Message) error) (*receiveResult, error) {
+	p.receiveMu.Lock()
+	defer p.receiveMu.Unlock()
+
+	res, err := p.shell.receive(ctx, commandID)
+	if err != nil {
+		return nil, err
+	}
+	if procErr := p.processReceiveChunks(ctx, res.Chunks, onPipeline); procErr != nil {
+		return nil, procErr
+	}
+	return res, nil
+}
+
 func (p *RunspacePool) waitUntilOpened(ctx context.Context) error {
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		res, err := p.shell.receive(ctx, "")
+		res, err := p.receiveAndProcess(ctx, "", nil)
 		if err != nil {
 			return fmt.Errorf("open PSRP runspace pool: %w", err)
-		}
-		if err := p.processReceiveChunks(ctx, res.Chunks, nil); err != nil {
-			return err
 		}
 		state, reason := p.stateSnapshot()
 		switch state {

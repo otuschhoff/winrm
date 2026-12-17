@@ -24,6 +24,7 @@ const (
 	controlSocketDirMode  = 0o700
 	controlDialTimeout    = 5 * time.Second
 	controlChunkSize      = 32 << 10
+	controlMaxConnections = 64
 
 	controlMsgCheck       = "check"
 	controlMsgExit        = "exit"
@@ -113,8 +114,10 @@ type controlMasterServer struct {
 	stopOnce    sync.Once
 	wg          sync.WaitGroup
 	mu          sync.Mutex
+	stopped     bool
 	active      int
 	idleTimer   *time.Timer
+	connSem     chan struct{}
 	psrpPools   map[string]*pooledPSRP
 	psrpOpening map[string]*psrpPoolOpenCall
 }
@@ -159,6 +162,7 @@ func startControlMaster(ctx context.Context, client *winrm.Client, o options, so
 		persist:     persist,
 		listener:    listener,
 		ctx:         masterCtx,
+		connSem:     make(chan struct{}, controlMaxConnections),
 		psrpPools:   make(map[string]*pooledPSRP),
 		psrpOpening: make(map[string]*psrpPoolOpenCall),
 		cancel:      cancel,
@@ -219,16 +223,30 @@ func (s *controlMasterServer) acceptLoop() {
 		if err != nil {
 			return
 		}
-		s.wg.Add(1)
-		go s.handleConn(conn)
+		select {
+		case s.connSem <- struct{}{}:
+			s.wg.Add(1)
+			go func() {
+				defer func() { <-s.connSem }()
+				s.handleConn(conn)
+			}()
+		default:
+			_ = json.NewEncoder(conn).Encode(controlReply{
+				Type:    controlReplyTypeError,
+				Message: "control master connection limit reached",
+			})
+			_ = conn.Close()
+		}
 	}
 }
 
 func (s *controlMasterServer) stop() {
 	s.stopOnce.Do(func() {
 		s.mu.Lock()
+		s.stopped = true
 		if s.idleTimer != nil {
 			s.idleTimer.Stop()
+			s.idleTimer = nil
 		}
 		pools := make([]*psrp.RunspacePool, 0, len(s.psrpPools))
 		for k, entry := range s.psrpPools {
@@ -255,7 +273,7 @@ func (s *controlMasterServer) wait() {
 func (s *controlMasterServer) armIdleTimer() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.persist <= 0 || s.active > 0 {
+	if s.stopped || s.persist <= 0 || s.active > 0 {
 		return
 	}
 	if s.idleTimer != nil {
@@ -270,7 +288,7 @@ func (s *controlMasterServer) trackActive(delta int) {
 	if s.active > 0 && s.idleTimer != nil {
 		s.idleTimer.Stop()
 	}
-	shouldArm := s.active == 0 && s.persist > 0
+	shouldArm := !s.stopped && s.active == 0 && s.persist > 0
 	s.mu.Unlock()
 	if shouldArm {
 		s.armIdleTimer()

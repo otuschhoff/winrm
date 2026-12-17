@@ -324,6 +324,41 @@ func TestPrepareControlSocketPathRejectsNonSocket(t *testing.T) {
 	}
 }
 
+func TestLoadConfigFileSecurityAndInclude(t *testing.T) {
+	dir := t.TempDir()
+
+	// Group-writable config file must be rejected on Unix.
+	insecurePath := filepath.Join(dir, "insecure.conf")
+	if err := os.WriteFile(insecurePath, []byte("Host *\n  Port 5986\n"), 0o660); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(insecurePath, 0o660)
+	if _, err := loadConfigFile(insecurePath); err == nil || !strings.Contains(err.Error(), "insecure permissions") {
+		t.Fatalf("expected insecure permissions error, got %v", err)
+	}
+
+	// Symlink config file must be rejected.
+	realPath := filepath.Join(dir, "real.conf")
+	if err := os.WriteFile(realPath, []byte("Host *\n  Port 5986\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linkPath := filepath.Join(dir, "link.conf")
+	if err := os.Symlink(realPath, linkPath); err == nil {
+		if _, err := loadConfigFile(linkPath); err == nil || !strings.Contains(err.Error(), "symlink") {
+			t.Fatalf("expected symlink error, got %v", err)
+		}
+	}
+
+	// Include directive must produce an explicit parse diagnostic.
+	incPath := filepath.Join(dir, "include.conf")
+	if err := os.WriteFile(incPath, []byte("Include ~/.winrm/conf.d/*\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadConfigFile(incPath); err == nil || !strings.Contains(err.Error(), "Include directive is not supported") {
+		t.Fatalf("expected Include diagnostic, got %v", err)
+	}
+}
+
 func (w errorWriter) Write([]byte) (int, error) { return 0, w.err }
 
 type notificationWriter struct{ written chan string }

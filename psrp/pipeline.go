@@ -225,18 +225,15 @@ func (pl *Pipeline) Wait(ctx context.Context) (*PipelineResult, error) {
 			pl.signalBestEffort(ctx)
 			return result, ctxErr
 		}
-		res, recvErr := pool.shell.receive(ctx, cmdID)
+		res, recvErr := pool.receiveAndProcess(ctx, cmdID, func(msg *Message) error {
+			return pl.handlePipelineMessage(ctx, msg, result)
+		})
 		if recvErr != nil {
 			if ctx.Err() != nil {
 				pl.signalBestEffort(ctx)
 				return result, ctx.Err()
 			}
 			return result, recvErr
-		}
-		if procErr := pool.processReceiveChunks(ctx, res.Chunks, func(msg *Message) error {
-			return pl.handlePipelineMessage(ctx, msg, result)
-		}); procErr != nil {
-			return result, procErr
 		}
 		if isTerminalPipelineState(result.State) {
 			return finalizePipelineResult(result)

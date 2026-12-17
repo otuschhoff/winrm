@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -47,11 +48,24 @@ func loadConfigFile(configPath string) ([]configBlock, error) {
 		}
 	}
 	configPath = expandHomePath(configPath)
-	file, err := os.Open(configPath) //nolint:gosec // Config file path is explicitly specified by the user or ~/.winrm/config.
-	if err != nil {
-		if !explicitPath && errors.Is(err, os.ErrNotExist) {
+	info, statErr := os.Lstat(configPath)
+	if statErr != nil {
+		if !explicitPath && errors.Is(statErr, os.ErrNotExist) {
 			return nil, nil
 		}
+		return nil, fmt.Errorf("stat config file %q: %w", configPath, statErr)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("config file %q must not be a symlink", configPath)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("config file %q must be a regular file", configPath)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0o022 != 0 {
+		return nil, fmt.Errorf("config file %q has insecure permissions %04o (must not be group- or world-writable)", configPath, info.Mode().Perm())
+	}
+	file, err := os.Open(configPath) //nolint:gosec // Config file path is explicitly specified by the user or ~/.winrm/config.
+	if err != nil {
 		return nil, fmt.Errorf("open config file %q: %w", configPath, err)
 	}
 	blocks, parseErr := parseConfigReader(file)
@@ -79,6 +93,9 @@ func parseConfigReader(r io.Reader) ([]configBlock, error) {
 		key, value, ok := splitConfigKeyValue(line)
 		if !ok {
 			return nil, fmt.Errorf("config line %d: invalid directive %q", lineNum, line)
+		}
+		if strings.EqualFold(key, "include") {
+			return nil, fmt.Errorf("config line %d: Include directive is not supported", lineNum)
 		}
 		if strings.EqualFold(key, "host") {
 			if len(current.entries) > 0 {

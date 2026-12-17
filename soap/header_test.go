@@ -12,6 +12,11 @@ func TestNewHeader(t *testing.T) {
 	if ho.value != "65001" {
 		t.Fatalf("value = %q, want %q", ho.value, "65001")
 	}
+	h := initDocument()
+	h.AddOption(nil)
+	if len(h.options) != 0 {
+		t.Fatalf("AddOption(nil) appended %d options", len(h.options))
+	}
 }
 
 func initDocument() *SoapHeader {

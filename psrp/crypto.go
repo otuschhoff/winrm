@@ -155,12 +155,9 @@ func (p *RunspacePool) waitForSessionKey(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		res, err := p.shell.receive(ctx, "")
+		res, err := p.receiveAndProcess(ctx, "", nil)
 		if err != nil {
 			return fmt.Errorf("receive PSRP ENCRYPTED_SESSION_KEY: %w", err)
-		}
-		if err := p.processReceiveChunks(ctx, res.Chunks, nil); err != nil {
-			return err
 		}
 		p.mu.Lock()
 		hasKey := len(p.sessionKey) == aes256KeyLength

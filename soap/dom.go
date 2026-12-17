@@ -5,7 +5,21 @@ import (
 	"encoding/xml"
 	"slices"
 	"strings"
+	"sync"
 )
+
+const (
+	soapBuilderInitCap = 512
+	soapBuilderMaxCap  = 64 << 10
+)
+
+var soapBuilderPool = sync.Pool{
+	New: func() any {
+		b := new(strings.Builder)
+		b.Grow(soapBuilderInitCap)
+		return b
+	},
+}
 
 const (
 	xmlDeclaration    = `<?xml version="1.0" encoding="utf-8" ?>`
@@ -136,9 +150,14 @@ func (e *Element) SetRawContent(rawXML string) {
 
 // String serializes the element subtree to compact XML.
 func (e *Element) String() string {
-	var b strings.Builder
-	e.writeTo(&b, false, 0)
-	return b.String()
+	b := soapBuilderPool.Get().(*strings.Builder)
+	b.Reset()
+	e.writeTo(b, false, 0)
+	out := b.String()
+	if b.Cap() <= soapBuilderMaxCap {
+		soapBuilderPool.Put(b)
+	}
+	return out
 }
 
 func (e *Element) hasDeclaredNamespace(ns Namespace) bool {

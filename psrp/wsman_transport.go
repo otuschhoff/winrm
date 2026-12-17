@@ -132,11 +132,12 @@ func (s *wsmanShell) delete(ctx context.Context) error {
 
 func (s *wsmanShell) startCommand(ctx context.Context, commandID string, firstFragment []byte) (string, error) {
 	encoded := base64.StdEncoding.EncodeToString(firstFragment)
-	var body bytes.Buffer
+	body := getPSRPBuf()
+	defer putPSRPBuf(body)
 	body.WriteString(`<rsp:CommandLine`)
 	if commandID != "" {
 		body.WriteString(` CommandId="`)
-		if err := xml.EscapeText(&body, []byte(commandID)); err != nil {
+		if err := xml.EscapeText(body, []byte(commandID)); err != nil {
 			return "", fmt.Errorf("escape command ID: %w", err)
 		}
 		body.WriteByte('"')
@@ -161,15 +162,16 @@ func (s *wsmanShell) startCommand(ctx context.Context, commandID string, firstFr
 
 func (s *wsmanShell) send(ctx context.Context, streamName, commandID string, fragment []byte) error {
 	encoded := base64.StdEncoding.EncodeToString(fragment)
-	var body bytes.Buffer
+	body := getPSRPBuf()
+	defer putPSRPBuf(body)
 	body.WriteString(`<rsp:Send><rsp:Stream Name="`)
-	if err := xml.EscapeText(&body, []byte(streamName)); err != nil {
+	if err := xml.EscapeText(body, []byte(streamName)); err != nil {
 		return fmt.Errorf("escape stream name: %w", err)
 	}
 	body.WriteByte('"')
 	if commandID != "" {
 		body.WriteString(` CommandId="`)
-		if err := xml.EscapeText(&body, []byte(commandID)); err != nil {
+		if err := xml.EscapeText(body, []byte(commandID)); err != nil {
 			return fmt.Errorf("escape command ID: %w", err)
 		}
 		body.WriteByte('"')
@@ -190,11 +192,12 @@ func (s *wsmanShell) send(ctx context.Context, streamName, commandID string, fra
 }
 
 func (s *wsmanShell) receive(ctx context.Context, commandID string) (*receiveResult, error) {
-	var body bytes.Buffer
+	body := getPSRPBuf()
+	defer putPSRPBuf(body)
 	body.WriteString(`<rsp:Receive><rsp:DesiredStream`)
 	if commandID != "" {
 		body.WriteString(` CommandId="`)
-		if err := xml.EscapeText(&body, []byte(commandID)); err != nil {
+		if err := xml.EscapeText(body, []byte(commandID)); err != nil {
 			return nil, fmt.Errorf("escape command ID: %w", err)
 		}
 		body.WriteByte('"')
@@ -216,17 +219,18 @@ func (s *wsmanShell) receive(ctx context.Context, commandID string) (*receiveRes
 }
 
 func (s *wsmanShell) signal(ctx context.Context, commandID, code string) error {
-	var body bytes.Buffer
+	body := getPSRPBuf()
+	defer putPSRPBuf(body)
 	body.WriteString(`<rsp:Signal`)
 	if commandID != "" {
 		body.WriteString(` CommandId="`)
-		if err := xml.EscapeText(&body, []byte(commandID)); err != nil {
+		if err := xml.EscapeText(body, []byte(commandID)); err != nil {
 			return fmt.Errorf("escape command ID: %w", err)
 		}
 		body.WriteByte('"')
 	}
 	body.WriteString(`><rsp:Code>`)
-	if err := xml.EscapeText(&body, []byte(code)); err != nil {
+	if err := xml.EscapeText(body, []byte(code)); err != nil {
 		return fmt.Errorf("escape signal code: %w", err)
 	}
 	body.WriteString(`</rsp:Code></rsp:Signal>`)

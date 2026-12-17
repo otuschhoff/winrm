@@ -172,12 +172,18 @@ func debugSOAPPayload(direction, phase string, payload []byte) {
 		fmt.Fprintf(os.Stderr, "[DEBUG][WINRM-SOAP] %s.%s.payload=<none>\n", direction, phase)
 		return
 	}
-	fmt.Fprintf(os.Stderr, "[DEBUG][WINRM-SOAP] %s.%s.bytes=%d\n", direction, phase, len(payload))
+	truncated := false
+	sample := payload
+	if len(sample) > winrmCapturePayloadLimit {
+		sample = sample[:winrmCapturePayloadLimit]
+		truncated = true
+	}
+	fmt.Fprintf(os.Stderr, "[DEBUG][WINRM-SOAP] %s.%s.bytes=%d truncated=%t\n", direction, phase, len(payload), truncated)
 	formatter := formatDebugBody
 	if winrmUnsafeDebugEnabled() {
 		formatter = formatDebugBodyUnsafe
 	}
-	fmt.Fprintf(os.Stderr, "[DEBUG][WINRM-SOAP] %s.%s.payload=%s\n", direction, phase, formatter(payload))
+	fmt.Fprintf(os.Stderr, "[DEBUG][WINRM-SOAP] %s.%s.payload=%s\n", direction, phase, formatter(sample))
 }
 
 func cloneHTTPHeaders(headers http.Header, unsafe bool) http.Header {
