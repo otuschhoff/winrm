@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
 )
 
 // CompletionMatch represents a single PowerShell TabExpansion2 candidate.
@@ -52,12 +54,14 @@ func (p *RunspacePool) Complete(ctx context.Context, inputScript string, cursorC
 	if cursorColumn > len(inputScript) {
 		cursorColumn = len(inputScript)
 	}
+	// PowerShell's TabExpansion2 measures cursor and replacement offsets in UTF-16 code units.
+	utf16Cursor := utf8ByteToUTF16Offset(inputScript, cursorColumn)
 	pl := p.NewPipeline(Command{
 		Name:     tabExpansionScript,
 		IsScript: true,
 		Parameters: []Parameter{
 			{Name: "InputScript", Value: inputScript},
-			{Name: "CursorColumn", Value: int32(cursorColumn)},
+			{Name: "CursorColumn", Value: int32(utf16Cursor)}, //nolint:gosec // Bounded by input script length.
 		},
 	})
 	res, err := pl.Invoke(ctx)
@@ -72,7 +76,66 @@ func (p *RunspacePool) Complete(ctx context.Context, inputScript string, cursorC
 	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
 		return nil, fmt.Errorf("decode TabExpansion2 result: %w", err)
 	}
+	parsed.ReplacementIndex, parsed.ReplacementLength = utf16RangeToUTF8Bytes(inputScript, parsed.ReplacementIndex, parsed.ReplacementLength)
 	return &parsed, nil
+}
+
+func utf8ByteToUTF16Offset(s string, byteOffset int) int {
+	if byteOffset <= 0 {
+		return 0
+	}
+	if byteOffset > len(s) {
+		byteOffset = len(s)
+	}
+	units := 0
+	for i := 0; i < byteOffset; {
+		r, width := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && width == 1 {
+			units++
+			i++
+			continue
+		}
+		if r1, r2 := utf16.EncodeRune(r); r1 != '\uFFFD' || r2 != '\uFFFD' {
+			units += 2
+		} else {
+			units++
+		}
+		i += width
+	}
+	return units
+}
+
+func utf16RangeToUTF8Bytes(s string, utf16Start, utf16Len int) (int, int) {
+	if utf16Start < 0 || utf16Len < 0 {
+		return utf16Start, utf16Len
+	}
+	utf16End := utf16Start + utf16Len
+	byteStart, byteEnd := len(s), len(s)
+	foundStart, foundEnd := false, false
+	units := 0
+	for i, r := range s {
+		if !foundStart && units >= utf16Start {
+			byteStart = i
+			foundStart = true
+		}
+		if !foundEnd && units >= utf16End {
+			byteEnd = i
+			foundEnd = true
+			break
+		}
+		if r1, r2 := utf16.EncodeRune(r); r1 != '\uFFFD' || r2 != '\uFFFD' {
+			units += 2
+		} else {
+			units++
+		}
+	}
+	if !foundStart {
+		byteStart = len(s)
+	}
+	if !foundEnd {
+		byteEnd = len(s)
+	}
+	return byteStart, max(0, byteEnd-byteStart)
 }
 
 // ApplyCompletion computes the updated line and cursor position for a
@@ -104,11 +167,13 @@ func longestCommonPrefix(matches []CompletionMatch) string {
 	}
 	prefix := matches[0].CompletionText
 	for _, m := range matches[1:] {
-		for !strings.HasPrefix(strings.ToLower(m.CompletionText), strings.ToLower(prefix)) {
+		lowerCandidate := strings.ToLower(m.CompletionText)
+		for !strings.HasPrefix(lowerCandidate, strings.ToLower(prefix)) {
 			if len(prefix) == 0 {
 				return ""
 			}
-			prefix = prefix[:len(prefix)-1]
+			_, size := utf8.DecodeLastRuneInString(prefix)
+			prefix = prefix[:len(prefix)-size]
 		}
 	}
 	return prefix

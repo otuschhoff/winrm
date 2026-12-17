@@ -145,12 +145,32 @@ func unmarshalAnonymousField(fv reflect.Value, lookup *propLookup) error {
 		return nil
 	}
 	if fv.IsNil() {
-		if !fv.CanSet() {
+		if !fv.CanSet() || !hasMatchingStructField(fv.Type().Elem(), lookup) {
 			return nil
 		}
 		fv.Set(reflect.New(fv.Type().Elem()))
 	}
 	return unmarshalStruct(fv.Elem(), lookup)
+}
+
+func hasMatchingStructField(t reflect.Type, lookup *propLookup) bool {
+	plan := getStructPlan(t)
+	for _, spec := range plan.fields {
+		if spec.anonymous {
+			ft := t.Field(spec.index).Type
+			if ft.Kind() == reflect.Pointer {
+				ft = ft.Elem()
+			}
+			if ft.Kind() == reflect.Struct && hasMatchingStructField(ft, lookup) {
+				return true
+			}
+			continue
+		}
+		if _, ok := lookup.get(spec.propName, spec.lowerName); ok {
+			return true
+		}
+	}
+	return false
 }
 
 func resolveFieldPropName(field reflect.StructField) (string, bool) {

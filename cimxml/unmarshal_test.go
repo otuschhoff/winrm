@@ -159,3 +159,32 @@ func TestInstanceUnmarshalErrors(t *testing.T) {
 		t.Fatal("expected error for scalar assigned to struct")
 	}
 }
+
+func TestUnmarshalSkipsUnmatchedAnonymousPointerAndValidatesIntervals(t *testing.T) {
+	type embedded struct {
+		OnlyInEmbedded string `cim:"OnlyInEmbedded"`
+	}
+	type target struct {
+		*embedded
+		Name string `cim:"Name"`
+	}
+	inst := &Instance{
+		Properties: map[string]Value{"Name": {Scalar: "WinRM"}},
+	}
+	var dst target
+	if err := inst.Unmarshal(&dst); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	if dst.embedded != nil {
+		t.Fatal("expected unmatched anonymous pointer field to remain nil")
+	}
+
+	for _, bad := range []string{"PTNaNS", "PTInfS", "P+InfD", "99999999235959.000000:000"} {
+		if _, err := ParseCIMInterval(bad); err == nil {
+			t.Fatalf("ParseCIMInterval(%q) should fail", bad)
+		}
+	}
+	if _, err := EncodeMethodInput("root/cimv2", "Win32_Service", "Bad Method", nil); err == nil {
+		t.Fatal("EncodeMethodInput should reject invalid method identifier")
+	}
+}

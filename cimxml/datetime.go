@@ -3,6 +3,7 @@ package cimxml
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -127,6 +128,23 @@ func ParseCIMInterval(raw string) (time.Duration, error) {
 	return 0, fmt.Errorf("unsupported CIM interval %q", raw)
 }
 
+func addDurationChecked(base, delta time.Duration) (time.Duration, error) {
+	if delta < 0 || base > math.MaxInt64-delta {
+		return 0, errors.New("CIM interval overflows time.Duration")
+	}
+	return base + delta, nil
+}
+
+func mulDurationChecked(count int, unit time.Duration) (time.Duration, error) {
+	if count < 0 {
+		return 0, errors.New("CIM interval component is negative")
+	}
+	if count > 0 && int64(count) > math.MaxInt64/int64(unit) {
+		return 0, errors.New("CIM interval overflows time.Duration")
+	}
+	return time.Duration(count) * unit, nil
+}
+
 func parseDMTFInterval(s string) (time.Duration, error) {
 	days, err := parseDMTFField(s[0:8], 0, "days")
 	if err != nil {
@@ -148,11 +166,27 @@ func parseDMTFInterval(s string) (time.Duration, error) {
 	if err != nil {
 		return 0, err
 	}
-	total := time.Duration(days)*hoursPerDay*time.Hour +
-		time.Duration(hours)*time.Hour +
-		time.Duration(mins)*time.Minute +
-		time.Duration(secs)*time.Second +
-		time.Duration(micro)*time.Microsecond
+	parts := []struct {
+		count int
+		unit  time.Duration
+	}{
+		{days, hoursPerDay * time.Hour},
+		{hours, time.Hour},
+		{mins, time.Minute},
+		{secs, time.Second},
+		{micro, time.Microsecond},
+	}
+	var total time.Duration
+	for _, p := range parts {
+		d, mulErr := mulDurationChecked(p.count, p.unit)
+		if mulErr != nil {
+			return 0, fmt.Errorf("DMTF interval %q: %w", s, mulErr)
+		}
+		total, err = addDurationChecked(total, d)
+		if err != nil {
+			return 0, fmt.Errorf("DMTF interval %q: %w", s, err)
+		}
+	}
 	return total, nil
 }
 
@@ -168,16 +202,34 @@ func parseISO8601Interval(s string) (time.Duration, error) {
 		if err != nil {
 			return 0, err
 		}
-		total += d
+		total, err = addDurationChecked(total, d)
+		if err != nil {
+			return 0, fmt.Errorf("invalid ISO 8601 interval %q: %w", s, err)
+		}
 	}
 	if hasTime {
 		d, err := parseISOTimeDuration(timePart, s)
 		if err != nil {
 			return 0, err
 		}
-		total += d
+		total, err = addDurationChecked(total, d)
+		if err != nil {
+			return 0, fmt.Errorf("invalid ISO 8601 interval %q: %w", s, err)
+		}
 	}
 	return total, nil
+}
+
+func parseISODurationFloat(raw, orig string, unit time.Duration) (time.Duration, error) {
+	val, err := strconv.ParseFloat(raw, 64)
+	if err != nil || math.IsNaN(val) || math.IsInf(val, 0) || val < 0 {
+		return 0, fmt.Errorf("invalid ISO 8601 interval %q", orig)
+	}
+	ns := val * float64(unit)
+	if math.IsNaN(ns) || math.IsInf(ns, 0) || ns >= float64(math.MaxInt64) {
+		return 0, fmt.Errorf("ISO 8601 interval %q overflows time.Duration", orig)
+	}
+	return time.Duration(ns), nil
 }
 
 func parseISODateDuration(datePart, orig string) (time.Duration, error) {
@@ -185,11 +237,7 @@ func parseISODateDuration(datePart, orig string) (time.Duration, error) {
 	if !ok {
 		return 0, fmt.Errorf("unsupported ISO 8601 interval date component %q", orig)
 	}
-	days, err := strconv.ParseFloat(daysStr, 64)
-	if err != nil || days < 0 {
-		return 0, fmt.Errorf("invalid ISO 8601 interval %q", orig)
-	}
-	return time.Duration(days * float64(hoursPerDay*time.Hour)), nil
+	return parseISODurationFloat(daysStr, orig, hoursPerDay*time.Hour)
 }
 
 func parseISOTimeDuration(timePart, orig string) (time.Duration, error) {
@@ -199,29 +247,29 @@ func parseISOTimeDuration(timePart, orig string) (time.Duration, error) {
 	var total time.Duration
 	numStart := 0
 	for i := range len(timePart) {
+		var unit time.Duration
 		switch timePart[i] {
-		case 'H', 'M', 'S':
-			val, err := strconv.ParseFloat(timePart[numStart:i], 64)
-			if err != nil || val < 0 {
-				return 0, fmt.Errorf("invalid ISO 8601 interval %q", orig)
-			}
-			total += isoTimeUnit(timePart[i], val)
-			numStart = i + 1
+		case 'H':
+			unit = time.Hour
+		case 'M':
+			unit = time.Minute
+		case 'S':
+			unit = time.Second
+		default:
+			continue
 		}
+		d, err := parseISODurationFloat(timePart[numStart:i], orig, unit)
+		if err != nil {
+			return 0, err
+		}
+		total, err = addDurationChecked(total, d)
+		if err != nil {
+			return 0, fmt.Errorf("invalid ISO 8601 interval %q: %w", orig, err)
+		}
+		numStart = i + 1
 	}
 	if numStart != len(timePart) {
 		return 0, fmt.Errorf("invalid ISO 8601 interval %q", orig)
 	}
 	return total, nil
-}
-
-func isoTimeUnit(unit byte, val float64) time.Duration {
-	switch unit {
-	case 'H':
-		return time.Duration(val * float64(time.Hour))
-	case 'M':
-		return time.Duration(val * float64(time.Minute))
-	default:
-		return time.Duration(val * float64(time.Second))
-	}
 }

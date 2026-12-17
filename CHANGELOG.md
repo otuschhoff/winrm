@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.6] - 2026-12-17
+
+### Fixed
+
+- **`cimxml` input bounds, identifier validation & unmarshaling:**
+  - Enforced a 16 MiB maximum input byte cap (`maxCIMXMLBytes`) on `DecodeInstance`, `DecodeItem`, `DecodeMethodOutput`, and `DecodeEndpointReference`, and propagated `depth + 1` into nested `EndpointReference` / `ReferenceParameters` decoding (`cimxml/instance.go`, `cimxml/method.go`, `cimxml/epr.go`).
+  - Validated class, method, and parameter XML identifiers in `EncodeMethodInput` (`cimxml/method.go`).
+  - Rejected `NaN`/`Inf` and `time.Duration` overflows in ISO-8601 and DMTF interval parsing (`cimxml/datetime.go`).
+  - Avoided eagerly allocating unmatched anonymous embedded struct pointers in `(*Instance).Unmarshal` (`cimxml/unmarshal.go`).
+- **`psrp` Unicode completion & GUID parsing:**
+  - Converted cursor and replacement spans between Go UTF-8 byte offsets and PowerShell `TabExpansion2` UTF-16 code-unit offsets, and trimmed `longestCommonPrefix` by UTF-8 rune boundaries (`psrp/completion.go`).
+  - Made the optional `"uuid:"` prefix in `ParseGUID` case-insensitive (`psrp/guid.go`).
+- **`winev --once` heartbeat handling (`cmd/winrm/events.go`):**
+  - Prevented `--once` from exiting prematurely on an empty heartbeat batch before an event or `EndOfSequence` is received.
+
 ## [0.5.5] - 2026-12-17
 
 ### Changed
@@ -265,6 +280,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Initial publication of `github.com/otuschhoff/winrm` with pure-Go Kerberos/SPNEGO transport and diagnostics.
 
+[0.5.6]: https://github.com/otuschhoff/winrm/compare/v0.5.5...v0.5.6
 [0.5.5]: https://github.com/otuschhoff/winrm/compare/v0.5.4...v0.5.5
 [0.5.4]: https://github.com/otuschhoff/winrm/compare/v0.5.3...v0.5.4
 [0.5.3]: https://github.com/otuschhoff/winrm/compare/v0.5.2...v0.5.3

@@ -42,7 +42,9 @@ func NewGUID() GUID {
 // optional surrounding braces or "uuid:" prefix).
 func ParseGUID(raw string) (GUID, error) {
 	s := strings.TrimSpace(raw)
-	s = strings.TrimPrefix(s, "uuid:")
+	if len(s) >= 5 && strings.EqualFold(s[:5], "uuid:") {
+		s = s[5:]
+	}
 	s = strings.TrimPrefix(s, "{")
 	s = strings.TrimSuffix(s, "}")
 	if len(s) != guidStringLen || s[8] != '-' || s[13] != '-' || s[18] != '-' || s[23] != '-' {

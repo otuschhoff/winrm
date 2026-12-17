@@ -97,8 +97,13 @@ func (v Value) Duration() (time.Duration, error) {
 	return ParseCIMInterval(v.Scalar)
 }
 
+const maxCIMXMLBytes = 16 << 20
+
 // DecodeInstance parses a single WS-CIM instance XML document into *Instance.
 func DecodeInstance(rawXML []byte) (*Instance, error) {
+	if len(rawXML) > maxCIMXMLBytes {
+		return nil, fmt.Errorf("CIM instance XML size %d exceeds maximum %d bytes", len(rawXML), maxCIMXMLBytes)
+	}
 	trimmed := bytes.TrimPrefix(bytes.TrimSpace(rawXML), []byte{0xEF, 0xBB, 0xBF})
 	if len(trimmed) == 0 {
 		return nil, errors.New("empty CIM instance XML")
@@ -115,6 +120,9 @@ func DecodeInstance(rawXML []byte) (*Instance, error) {
 // returned by WS-Management EnumerateObjectAndEPR containing both an instance
 // and an <a:EndpointReference>.
 func DecodeItem(rawXML []byte) (*Instance, error) {
+	if len(rawXML) > maxCIMXMLBytes {
+		return nil, fmt.Errorf("CIM item XML size %d exceeds maximum %d bytes", len(rawXML), maxCIMXMLBytes)
+	}
 	trimmed := bytes.TrimPrefix(bytes.TrimSpace(rawXML), []byte{0xEF, 0xBB, 0xBF})
 	if len(trimmed) == 0 {
 		return nil, errors.New("empty CIM item XML")
@@ -157,14 +165,14 @@ func decodeWrappedItem(dec *xml.Decoder) (*Instance, error) {
 
 func handleWrappedItemChild(dec *xml.Decoder, se xml.StartElement, inst *Instance, epr *EndpointReference) (*Instance, *EndpointReference, error) {
 	if se.Name.Local == "EndpointReference" {
-		parsedEPR, err := decodeEPRBody(dec, 1)
+		parsedEPR, err := decodeEPRBody(dec, 2)
 		if err != nil {
 			return inst, epr, err
 		}
 		return inst, parsedEPR, nil
 	}
 	if inst == nil {
-		parsedInst, err := decodeInstanceElement(dec, se, 1)
+		parsedInst, err := decodeInstanceElement(dec, se, 2)
 		if err != nil {
 			return inst, epr, err
 		}
@@ -323,7 +331,7 @@ func (st *propertyDecodeState) handleChildStart(dec *xml.Decoder, se xml.StartEl
 	if st.childCount > maxInstanceProperties {
 		return fmt.Errorf("CIM nested element count exceeds %d", maxInstanceProperties)
 	}
-	handled, err := st.tryDecodeSpecialChild(dec, se)
+	handled, err := st.tryDecodeSpecialChild(dec, se, depth)
 	if err != nil || handled {
 		return err
 	}
@@ -338,7 +346,7 @@ func (st *propertyDecodeState) handleChildStart(dec *xml.Decoder, se xml.StartEl
 	return nil
 }
 
-func (st *propertyDecodeState) tryDecodeSpecialChild(dec *xml.Decoder, se xml.StartElement) (bool, error) {
+func (st *propertyDecodeState) tryDecodeSpecialChild(dec *xml.Decoder, se xml.StartElement, depth int) (bool, error) {
 	switch se.Name.Local {
 	case "Datetime", "Interval":
 		var text string
@@ -349,7 +357,7 @@ func (st *propertyDecodeState) tryDecodeSpecialChild(dec *xml.Decoder, se xml.St
 		st.hasCIMSpecial = true
 		return true, nil
 	case "EndpointReference":
-		parsed, err := decodeEPRBody(dec, 1)
+		parsed, err := decodeEPRBody(dec, depth+1)
 		if err != nil {
 			return true, err
 		}
@@ -363,7 +371,7 @@ func (st *propertyDecodeState) tryDecodeSpecialChild(dec *xml.Decoder, se xml.St
 		st.ensureEPR().Address = strings.TrimSpace(text)
 		return true, nil
 	case "ReferenceParameters":
-		if err := decodeReferenceParameters(dec, st.ensureEPR(), 1); err != nil {
+		if err := decodeReferenceParameters(dec, st.ensureEPR(), depth+1); err != nil {
 			return true, err
 		}
 		return true, nil

@@ -13,6 +13,22 @@ import (
 	"github.com/otuschhoff/winrm/soap"
 )
 
+func isValidCIMIdentifier(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i, r := range name {
+		if r == '_' || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+			continue
+		}
+		if i > 0 && ((r >= '0' && r <= '9') || r == '-' || r == '.') {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 // EncodeMethodInput builds a DSP0227 §7.4 <p:<method>_INPUT> XML payload for
 // invoking a CIM method over WS-Management.
 func EncodeMethodInput(namespace, className, method string, params map[string]any) ([]byte, error) {
@@ -21,8 +37,14 @@ func EncodeMethodInput(namespace, className, method string, params map[string]an
 	if cls == "" {
 		return nil, errors.New("CIM method className is required")
 	}
+	if !isValidCIMIdentifier(cls) {
+		return nil, fmt.Errorf("invalid CIM className %q", cls)
+	}
 	if meth == "" {
 		return nil, errors.New("CIM method name is required")
+	}
+	if !isValidCIMIdentifier(meth) {
+		return nil, fmt.Errorf("invalid CIM method name %q", meth)
 	}
 
 	resURI := ResourceURI(namespace, cls)
@@ -34,6 +56,9 @@ func EncodeMethodInput(namespace, className, method string, params map[string]an
 
 	keys := make([]string, 0, len(params))
 	for k := range params {
+		if !isValidCIMIdentifier(k) {
+			return nil, fmt.Errorf("invalid CIM method parameter name %q", k)
+		}
 		keys = append(keys, k)
 	}
 	slices.Sort(keys)
@@ -54,6 +79,9 @@ func EncodeMethodInput(namespace, className, method string, params map[string]an
 // returning the ReturnValue scalar string (if present) and all remaining output
 // parameters.
 func DecodeMethodOutput(rawXML []byte) (string, map[string]Value, error) {
+	if len(rawXML) > maxCIMXMLBytes {
+		return "", nil, fmt.Errorf("CIM method output XML size %d exceeds maximum %d bytes", len(rawXML), maxCIMXMLBytes)
+	}
 	trimmed := bytes.TrimPrefix(bytes.TrimSpace(rawXML), []byte{0xEF, 0xBB, 0xBF})
 	if len(trimmed) == 0 {
 		return "", nil, errors.New("empty CIM method output XML")

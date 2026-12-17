@@ -148,6 +148,9 @@ func buildSelectorSetElement(selectors []wsman.Selector) *soap.Element {
 // element containing <a:Address> and <a:ReferenceParameters>) into an
 // *EndpointReference.
 func DecodeEndpointReference(raw []byte) (*EndpointReference, error) {
+	if len(raw) > maxCIMXMLBytes {
+		return nil, fmt.Errorf("EndpointReference XML size %d exceeds maximum %d bytes", len(raw), maxCIMXMLBytes)
+	}
 	trimmed := bytes.TrimPrefix(bytes.TrimSpace(raw), []byte{0xEF, 0xBB, 0xBF})
 	if len(trimmed) == 0 {
 		return nil, errors.New("empty EndpointReference XML")

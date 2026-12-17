@@ -140,7 +140,7 @@ func drainEventSubscription(ctx context.Context, sub *eventing.Subscription, o o
 		if saveErr := persistEventBookmark(o.eventBookmarkFile, batch.Bookmark); saveErr != nil {
 			return saveErr
 		}
-		if reachedLimit || batch.EndOfSequence || o.eventOnce {
+		if reachedLimit || batch.EndOfSequence || (o.eventOnce && (!batch.Heartbeat || len(batch.Events) > 0)) {
 			return nil
 		}
 	}

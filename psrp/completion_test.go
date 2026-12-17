@@ -71,4 +71,28 @@ func TestApplyCompletion(t *testing.T) {
 	if _, _, ok := ApplyCompletion("Get-", 4, &CompletionResult{}); ok {
 		t.Fatal("empty matches should return ok=false")
 	}
+
+	// Multibyte UTF-8 runes must not be split mid-rune in longestCommonPrefix.
+	lcp := longestCommonPrefix([]CompletionMatch{
+		{CompletionText: "über-a"},
+		{CompletionText: "übung"},
+	})
+	if lcp != "üb" {
+		t.Fatalf("longestCommonPrefix UTF-8 = %q, want %q", lcp, "üb")
+	}
+
+	// Case-insensitive UUID prefix in ParseGUID.
+	if _, err := ParseGUID("UUID:{12345678-1234-1234-1234-1234567890AB}"); err != nil {
+		t.Fatalf("ParseGUID uppercase prefix failed: %v", err)
+	}
+
+	// UTF-8 byte <-> UTF-16 code-unit offset conversion for astral + BMP Unicode.
+	sample := "echo 🚀 Get"
+	if got := utf8ByteToUTF16Offset(sample, len("echo 🚀 ")); got != 8 {
+		t.Fatalf("utf8ByteToUTF16Offset = %d, want 8", got)
+	}
+	bStart, bLen := utf16RangeToUTF8Bytes(sample, 8, 3)
+	if sample[bStart:bStart+bLen] != "Get" {
+		t.Fatalf("utf16RangeToUTF8Bytes sliced %q, want %q", sample[bStart:bStart+bLen], "Get")
+	}
 }
