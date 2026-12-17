@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.7] - 2026-12-17
+
+### Fixed
+
+- **`psrp` CLIXML strictness & `GetCommandMetadata` cleanup:**
+  - Rejected unterminated `<Objs>` wrappers (`io.ErrUnexpectedEOF`) and trailing XML tokens/content in `psrp.DecodeCLIXML` (`psrp/clixml_decode.go`).
+  - Avoided `[]string` → `[]any` boxing in `(*psrp.RunspacePool).GetCommandMetadata` and added best-effort `signalTerminate` cleanup if sending extra fragments fails after `startCommand` succeeds (`psrp/metadata.go`).
+
 ## [0.5.6] - 2026-12-17
 
 ### Fixed
@@ -280,6 +288,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Initial publication of `github.com/otuschhoff/winrm` with pure-Go Kerberos/SPNEGO transport and diagnostics.
 
+[0.5.7]: https://github.com/otuschhoff/winrm/compare/v0.5.6...v0.5.7
 [0.5.6]: https://github.com/otuschhoff/winrm/compare/v0.5.5...v0.5.6
 [0.5.5]: https://github.com/otuschhoff/winrm/compare/v0.5.4...v0.5.5
 [0.5.4]: https://github.com/otuschhoff/winrm/compare/v0.5.3...v0.5.4

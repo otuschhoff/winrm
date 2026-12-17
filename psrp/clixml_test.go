@@ -217,6 +217,13 @@ func TestDecodeTypedRecords(t *testing.T) {
 	if meta.Name != "Get-Service" || len(meta.Parameters) != 2 || meta.Parameters[0] != "ComputerName" || meta.Parameters[1] != "Name" {
 		t.Fatalf("unexpected CommandMetadata: %+v", meta)
 	}
+
+	if _, err := DecodeCLIXML([]byte(`<Objs><S>unterminated</S>`)); err == nil {
+		t.Fatal("expected error for unterminated <Objs> wrapper")
+	}
+	if _, err := DecodeCLIXML([]byte(`<S>first</S><S>trailing</S>`)); err == nil {
+		t.Fatal("expected error for trailing XML element")
+	}
 }
 
 func FuzzDecodeCLIXML(f *testing.F) {

@@ -31,16 +31,49 @@ func DecodeCLIXML(raw []byte) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	var (
+		val any
+	)
 	if start.Name.Local == "Objs" {
-		return dec.decodeObjsWrapper()
+		val, err = dec.decodeObjsWrapper()
+	} else {
+		val, err = dec.decodeElement(start, 1)
 	}
-	return dec.decodeElement(start, 1)
+	if err != nil {
+		return nil, err
+	}
+	if trailingErr := dec.expectEOF(); trailingErr != nil {
+		return nil, trailingErr
+	}
+	return val, nil
 }
 
 type clixmlDecoder struct {
 	xml     *xml.Decoder
 	objects map[string]*PSObject
 	types   map[string][]string
+}
+
+func (d *clixmlDecoder) expectEOF() error {
+	for {
+		tok, err := d.xml.Token()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("read trailing CLIXML token: %w", err)
+		}
+		switch t := tok.(type) {
+		case xml.CharData:
+			if len(bytes.TrimSpace(t)) > 0 {
+				return errors.New("unexpected trailing character data in CLIXML")
+			}
+		case xml.Comment, xml.ProcInst:
+			continue
+		default:
+			return fmt.Errorf("unexpected trailing XML token %T in CLIXML", tok)
+		}
+	}
 }
 
 func (d *clixmlDecoder) nextStartElement() (xml.StartElement, error) {
@@ -60,7 +93,7 @@ func (d *clixmlDecoder) decodeObjsWrapper() ([]any, error) {
 	for {
 		tok, err := d.xml.Token()
 		if errors.Is(err, io.EOF) {
-			return out, nil
+			return nil, fmt.Errorf("decode CLIXML Objs: %w", io.ErrUnexpectedEOF)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("decode CLIXML Objs: %w", err)

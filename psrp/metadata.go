@@ -18,15 +18,11 @@ func (p *RunspacePool) GetCommandMetadata(ctx context.Context, namePatterns []st
 	if len(namePatterns) == 0 {
 		namePatterns = []string{"*"}
 	}
-	patterns := make([]any, len(namePatterns))
-	for i, pat := range namePatterns {
-		patterns[i] = pat
-	}
 
 	plID := NewGUID()
 	payload := &PSObject{
 		Extended: map[string]any{
-			"Name":         &PSObject{List: patterns},
+			"Name":         namePatterns,
 			"CommandType":  enumPSObject("System.Management.Automation.CommandTypes", "All", commandTypeAll),
 			"Namespace":    nil,
 			"ArgumentList": nil,
@@ -43,6 +39,9 @@ func (p *RunspacePool) GetCommandMetadata(ctx context.Context, namePatterns []st
 	}
 	for _, extra := range frags[1:] {
 		if sendErr := p.shell.send(ctx, "stdin", cmdID, extra); sendErr != nil {
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+			_ = p.shell.signal(cleanupCtx, cmdID, signalTerminate)
+			cancel()
 			return nil, sendErr
 		}
 	}
