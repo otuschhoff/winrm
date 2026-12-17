@@ -13,7 +13,7 @@ import (
 
 // ClientAuthRequest implements a TLS client-certificate WinRM HTTP transport.
 type ClientAuthRequest struct {
-	clientRequest
+	ClientRequest
 }
 
 // Transport configures the TLS client-certificate HTTP transport for endpoint.
@@ -57,6 +57,6 @@ func (c ClientAuthRequest) postPayloadContext(ctx context.Context, client *Clien
 // NewClientAuthRequestWithDial creates a certificate-authenticated HTTP transport using a custom dial function.
 func NewClientAuthRequestWithDial(dial func(network, addr string) (net.Conn, error)) *ClientAuthRequest {
 	return &ClientAuthRequest{
-		clientRequest: clientRequest{dial: dial},
+		ClientRequest: ClientRequest{dial: dial},
 	}
 }

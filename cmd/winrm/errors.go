@@ -139,7 +139,7 @@ func knownErrorSummary(err error) string {
 
 func kerberosErrorSummary(kerberos *winrm.KerberosError) string {
 	if fault, ok := errors.AsType[*winrm.SOAPFaultError](kerberos.Err); ok {
-		if kerberos.Stage == "soap" && isAccessDenied(fault) {
+		if kerberos.Stage == "soap" && winrm.IsAccessDenied(fault) {
 			return "authorization failed: authentication succeeded, but Windows denied WinRM access (ERROR_ACCESS_DENIED, code 5). Ask an administrator to check WinRM permissions."
 		}
 		return soapFaultSummary(fault)
@@ -240,7 +240,7 @@ func systemErrorSummary(err error) string {
 }
 
 func soapFaultSummary(fault *winrm.SOAPFaultError) string {
-	if isAccessDenied(fault) {
+	if winrm.IsAccessDenied(fault) {
 		return "authorization failed: Windows denied WinRM access (ERROR_ACCESS_DENIED, code 5). Ask an administrator to check WinRM permissions."
 	}
 	return "Windows reported a WinRM fault. Check the fault code and reason in Details and the server's WinRM logs; this is not automatically an authentication failure."
@@ -259,19 +259,6 @@ func httpStatusSummary(status int) string {
 	default:
 		return fmt.Sprintf("The server returned HTTP %d. Check Details and server or proxy logs; the status alone does not identify an authentication failure.", status)
 	}
-}
-
-const (
-	wsmanCodeAccessDenied     = "5"
-	wsmanHRESULTAccessDenied  = "2147942405"
-	wsmanHexAccessDenied      = "0x80070005"
-	wsmanCodeInvalidSelectors = "2150858843"
-)
-
-func isAccessDenied(fault *winrm.SOAPFaultError) bool {
-	return fault.WSManCode == wsmanCodeAccessDenied ||
-		fault.WSManCode == wsmanHRESULTAccessDenied ||
-		strings.EqualFold(fault.WSManCode, wsmanHexAccessDenied)
 }
 
 func isCancellationOnly(err error) bool {

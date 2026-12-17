@@ -7,8 +7,6 @@ import (
 	"os"
 	"strings"
 
-	"github.com/otuschhoff/gokrb5/v9/config"
-
 	"github.com/otuschhoff/winrm"
 )
 
@@ -76,22 +74,15 @@ func ReadPassword(path string) (string, error) {
 // authentication, extracting an inline @REALM from User or falling back to
 // krb5.conf's default_realm when Realm is empty.
 func BuildKerberosDecorator(opts KerberosOptions) (func() winrm.Transporter, error) {
-	username, realm, found := strings.Cut(opts.User, "@")
-	if found && opts.Realm == "" {
-		opts.Realm = realm
-	}
-	if opts.Realm == "" && opts.KrbConfig != "" {
-		cfg, err := config.Load(opts.KrbConfig)
-		if err != nil {
-			return nil, fmt.Errorf("load Kerberos configuration %q: %w", opts.KrbConfig, err)
-		}
-		opts.Realm = cfg.LibDefaults.DefaultRealm
+	username, realm, err := winrm.ResolveKerberosPrincipal(opts.User, opts.Realm, opts.KrbConfig)
+	if err != nil {
+		return nil, err
 	}
 	return func() winrm.Transporter {
 		return &winrm.ClientKerberos{
 			Username:          username,
 			Password:          opts.Password,
-			Realm:             opts.Realm,
+			Realm:             realm,
 			KrbConf:           opts.KrbConfig,
 			KrbCCache:         opts.CCache,
 			KrbKeytab:         opts.Keytab,

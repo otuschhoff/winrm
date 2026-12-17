@@ -105,7 +105,8 @@ func readBoundedResponseBody(reader io.Reader, limit int) ([]byte, error) {
 	return body, nil
 }
 
-type clientRequest struct {
+// ClientRequest implements the built-in Basic-auth WinRM HTTP transport.
+type ClientRequest struct {
 	transport  http.RoundTripper
 	httpClient *http.Client
 	dial       func(network, addr string) (net.Conn, error)
@@ -215,7 +216,7 @@ func closeIdleTransport(transport http.RoundTripper) {
 	}
 }
 
-func (c *clientRequest) Transport(endpoint *Endpoint) error {
+func (c *ClientRequest) Transport(endpoint *Endpoint) error {
 	transport, err := buildHTTPTransport(endpoint, c.dial, c.proxyfunc, nil)
 	if err != nil {
 		return err
@@ -227,47 +228,47 @@ func (c *clientRequest) Transport(endpoint *Endpoint) error {
 }
 
 // Post sends a SOAP request to the WinRM service using a background context.
-func (c clientRequest) Post(client *Client, request *soap.SoapMessage) (string, error) {
+func (c ClientRequest) Post(client *Client, request *soap.SoapMessage) (string, error) {
 	return c.PostContext(context.Background(), client, request)
 }
 
 // PostContext makes a POST request using the caller's cancellation and deadline.
-func (c clientRequest) PostContext(ctx context.Context, client *Client, request *soap.SoapMessage) (string, error) {
+func (c ClientRequest) PostContext(ctx context.Context, client *Client, request *soap.SoapMessage) (string, error) {
 	return c.postPayloadContext(ctx, client, request.String())
 }
 
-func (c clientRequest) postPayloadContext(ctx context.Context, client *Client, payload string) (string, error) {
+func (c ClientRequest) postPayloadContext(ctx context.Context, client *Client, payload string) (string, error) {
 	return postSOAPContext(ctx, c.httpClient, c.transport, c.timeout, client, payload, func(req *http.Request) {
 		req.SetBasicAuth(client.username, client.password)
 	})
 }
 
 // Close releases idle connections owned by the built-in HTTP transport.
-func (c *clientRequest) Close() error {
+func (c *ClientRequest) Close() error {
 	closeIdleTransport(c.transport)
 	return nil
 }
 
 // NewClientWithDial creates a basic-auth HTTP transport using a custom dial function.
-func NewClientWithDial(dial func(network, addr string) (net.Conn, error)) *clientRequest {
-	return &clientRequest{
+func NewClientWithDial(dial func(network, addr string) (net.Conn, error)) *ClientRequest {
+	return &ClientRequest{
 		dial: dial,
 	}
 }
 
 // NewClientWithProxyFunc creates a basic-auth HTTP transport using a custom proxy selector.
-func NewClientWithProxyFunc(proxyfunc func(req *http.Request) (*url.URL, error)) *clientRequest {
-	return &clientRequest{
+func NewClientWithProxyFunc(proxyfunc func(req *http.Request) (*url.URL, error)) *ClientRequest {
+	return &ClientRequest{
 		proxyfunc: proxyfunc,
 	}
 }
 
 // SetDial sets a custom dial function on the transport before Transport is initialized.
-func (c *clientRequest) SetDial(dial func(network, addr string) (net.Conn, error)) {
+func (c *ClientRequest) SetDial(dial func(network, addr string) (net.Conn, error)) {
 	c.dial = dial
 }
 
 // SetProxyFunc sets a custom proxy selector on the transport before Transport is initialized.
-func (c *clientRequest) SetProxyFunc(proxyfunc func(req *http.Request) (*url.URL, error)) {
+func (c *ClientRequest) SetProxyFunc(proxyfunc func(req *http.Request) (*url.URL, error)) {
 	c.proxyfunc = proxyfunc
 }

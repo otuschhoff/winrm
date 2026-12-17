@@ -67,7 +67,7 @@ func NewClientWithParameters(endpoint *Endpoint, user, password string, params *
 		url:        endpoint.url(),
 		useHTTPS:   endpoint.HTTPS,
 		// default transport
-		http: &clientRequest{dial: params.Dial},
+		http: &ClientRequest{dial: params.Dial},
 	}
 	client.initLifecycle()
 

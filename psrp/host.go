@@ -1,11 +1,15 @@
 package psrp
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 )
 
 const (
@@ -25,6 +29,134 @@ type HostUI interface {
 // HostPromptUI is an optional extension of HostUI for PromptForChoice callbacks.
 type HostPromptUI interface {
 	PromptForChoice(ctx context.Context, caption, message string, choices []string, defaultChoice int) (int, error)
+}
+
+// StreamHostUI is a thread-safe HostUI and HostPromptUI implementation backed
+// by standard io.Reader / io.Writer streams. Callers that want masked terminal
+// input for ReadLineAsSecureString can set ReadSecureLine.
+type StreamHostUI struct {
+	mu             sync.Mutex
+	reader         *bufio.Reader
+	stdout         io.Writer
+	stderr         io.Writer
+	ReadSecureLine func(ctx context.Context) (string, error)
+}
+
+// NewStreamHostUI constructs a StreamHostUI wired to stdin, stdout, and stderr.
+// Nil writers default to io.Discard.
+func NewStreamHostUI(stdin io.Reader, stdout, stderr io.Writer) *StreamHostUI {
+	if stdout == nil {
+		stdout = io.Discard
+	}
+	if stderr == nil {
+		stderr = io.Discard
+	}
+	var reader *bufio.Reader
+	if stdin != nil {
+		reader = bufio.NewReader(stdin)
+	}
+	return &StreamHostUI{
+		reader: reader,
+		stdout: stdout,
+		stderr: stderr,
+	}
+}
+
+// WriteLine writes text followed by a newline to stdout.
+func (h *StreamHostUI) WriteLine(text string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	_, _ = fmt.Fprintln(h.stdout, text)
+}
+
+// WriteErrorLine writes text followed by a newline to stderr.
+func (h *StreamHostUI) WriteErrorLine(text string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	_, _ = fmt.Fprintln(h.stderr, text)
+}
+
+// ReadLine reads a single line (without trailing CR/LF) from stdin.
+func (h *StreamHostUI) ReadLine(ctx context.Context) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.reader == nil {
+		return "", io.EOF
+	}
+	line, err := h.reader.ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", fmt.Errorf("read host line: %w", err)
+	}
+	return strings.TrimRight(line, "\r\n"), nil
+}
+
+// ReadLineAsSecureString delegates to ReadSecureLine when configured, or falls
+// back to ReadLine.
+func (h *StreamHostUI) ReadLineAsSecureString(ctx context.Context) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if h.ReadSecureLine != nil {
+		return h.ReadSecureLine(ctx)
+	}
+	return h.ReadLine(ctx)
+}
+
+// PromptForChoice renders an interactive choice prompt to stderr and matches
+// the user's answer by index, hotkey, or prefix.
+func (h *StreamHostUI) PromptForChoice(
+	ctx context.Context,
+	caption, message string,
+	choices []string,
+	defaultChoice int,
+) (int, error) {
+	h.mu.Lock()
+	if caption != "" {
+		_, _ = fmt.Fprintln(h.stderr, caption)
+	}
+	if message != "" {
+		_, _ = fmt.Fprintln(h.stderr, message)
+	}
+	for i, ch := range choices {
+		marker := " "
+		if i == defaultChoice {
+			marker = "*"
+		}
+		_, _ = fmt.Fprintf(h.stderr, "  [%d]%s %s\n", i, marker, ch)
+	}
+	_, _ = fmt.Fprintf(h.stderr, "Choice [%d]: ", defaultChoice)
+	h.mu.Unlock()
+
+	line, err := h.ReadLine(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return matchChoiceAnswer(strings.TrimSpace(line), choices, defaultChoice)
+}
+
+func matchChoiceAnswer(answer string, choices []string, defaultChoice int) (int, error) {
+	if answer == "" {
+		return defaultChoice, nil
+	}
+	if idx, err := strconv.Atoi(answer); err == nil && idx >= 0 && idx < len(choices) {
+		return idx, nil
+	}
+	lowerAns := strings.ToLower(answer)
+	for i, ch := range choices {
+		clean := strings.ToLower(strings.ReplaceAll(ch, "&", ""))
+		if clean == lowerAns || strings.HasPrefix(clean, lowerAns) {
+			return i, nil
+		}
+		if amp := strings.IndexByte(ch, '&'); amp >= 0 && amp+1 < len(ch) {
+			if strings.EqualFold(ch[amp+1:amp+2], answer) {
+				return i, nil
+			}
+		}
+	}
+	return 0, fmt.Errorf("invalid choice %q", answer)
 }
 
 // MS-PSRP §2.2.3.17 HostMethodIdentifier values.

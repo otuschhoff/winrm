@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.3] - 2026-12-17
+
+### Added
+
+- **Public library API promotions (zero new dependencies):**
+  - Exported `ClientRequest` in `winrm` so `NewClientWithDial` and `NewClientWithProxyFunc` return an exported transport type (`http.go`, `auth.go`, `kerberos.go`).
+  - Added `KerberosCCacheOptions`, `KerberosCCacheResult`, `ResolveKerberosCCachePath`, `DiscoverKerberosCCache`, `ResolveKerberosPrincipal`, `ResolveKerberosHost`, and `ResolveKerberosHostWithLookup` to root `winrm` for Kerberos ccache discovery, principal/realm resolution, and reverse-DNS SPN host resolution (`kerberos_discovery.go`).
+  - Exported WS-Man fault code constants (`WSManCodeOperationTimeout`, `WSManCodeAccessDenied`, `WSManCodeInvalidSelectors`) and error inspection helpers (`IsAccessDenied`, `IsInvalidSelectors`, `HTTPStatusCode`) in `winrm` (`response.go`).
+  - Added `psrp.StreamHostUI` / `psrp.NewStreamHostUI` implementing `psrp.HostUI` and `psrp.HostPromptUI` with a pluggable `ReadSecureLine` hook (`psrp/host.go`).
+
+### Changed
+
+- Refactored `cmd/winrm` (`target.go`, `control.go`, `errors.go`, `psrp.go`) and `internal/cliauth` (`cliauth.go`, `kerberos.go`) to delegate to the newly exported `winrm` and `psrp` library APIs.
+
 ## [0.5.2] - 2026-12-17
 
 ### Changed
@@ -202,6 +216,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Initial publication of `github.com/otuschhoff/winrm` with pure-Go Kerberos/SPNEGO transport and diagnostics.
 
+[0.5.3]: https://github.com/otuschhoff/winrm/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/otuschhoff/winrm/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/otuschhoff/winrm/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/otuschhoff/winrm/compare/v0.4.2...v0.5.0

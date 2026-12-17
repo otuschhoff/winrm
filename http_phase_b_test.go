@@ -56,7 +56,7 @@ func (reader *phaseBPartialErrorReader) Read(buffer []byte) (int, error) {
 
 func TestClientRequestRejectsSOAPHTTPError(t *testing.T) {
 	responseBody := &phaseBTrackingBody{reader: strings.NewReader("<fault/>")}
-	transport := clientRequest{transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	transport := ClientRequest{transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
 		return &http.Response{
 			StatusCode: http.StatusInternalServerError,
 			Status:     "500 Internal Server Error",
@@ -275,7 +275,7 @@ func TestHTTPDebugPreservesPartialReadError(t *testing.T) {
 
 func TestClientAuthRequestHonorsCanceledContext(t *testing.T) {
 	var requestContext context.Context
-	transport := ClientAuthRequest{clientRequest: clientRequest{transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	transport := ClientAuthRequest{ClientRequest: ClientRequest{transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
 		requestContext = request.Context()
 		return nil, request.Context().Err()
 	})}}
@@ -309,11 +309,11 @@ func TestBuiltInTransportsApplyWholeResponseTimeout(t *testing.T) {
 	}{
 		{
 			name: "default",
-			post: clientRequest{transport: http.DefaultTransport, timeout: 25 * time.Millisecond}.PostContext,
+			post: ClientRequest{transport: http.DefaultTransport, timeout: 25 * time.Millisecond}.PostContext,
 		},
 		{
 			name: "certificate",
-			post: ClientAuthRequest{clientRequest: clientRequest{transport: http.DefaultTransport, timeout: 25 * time.Millisecond}}.PostContext,
+			post: ClientAuthRequest{ClientRequest: ClientRequest{transport: http.DefaultTransport, timeout: 25 * time.Millisecond}}.PostContext,
 		},
 	}
 	for _, test := range tests {
@@ -336,7 +336,7 @@ func TestBuiltInTransportsApplyWholeResponseTimeout(t *testing.T) {
 
 func TestBuiltInTransportsCloseIdleConnections(t *testing.T) {
 	defaultRoundTripper := &phaseBCloseIdleTransport{}
-	defaultTransport := &clientRequest{transport: defaultRoundTripper}
+	defaultTransport := &ClientRequest{transport: defaultRoundTripper}
 	if err := defaultTransport.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -345,7 +345,7 @@ func TestBuiltInTransportsCloseIdleConnections(t *testing.T) {
 	}
 
 	certificateRoundTripper := &phaseBCloseIdleTransport{}
-	certificateTransport := &ClientAuthRequest{clientRequest: clientRequest{transport: certificateRoundTripper}}
+	certificateTransport := &ClientAuthRequest{ClientRequest: ClientRequest{transport: certificateRoundTripper}}
 	client := &Client{http: certificateTransport}
 	if err := client.Close(); err != nil {
 		t.Fatal(err)

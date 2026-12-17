@@ -55,7 +55,7 @@ type Settings struct {
 
 // ClientKerberos implements a pure-Go Kerberos/SPNEGO WinRM transport.
 type ClientKerberos struct {
-	clientRequest
+	ClientRequest
 	Username string
 	Password string
 	Realm    string
@@ -115,7 +115,7 @@ func (c *ClientKerberos) Transport(endpoint *Endpoint) error {
 	if c.session != nil {
 		return errors.New("kerberos transport is already initialized")
 	}
-	if err := c.clientRequest.Transport(endpoint); err != nil {
+	if err := c.ClientRequest.Transport(endpoint); err != nil {
 		return err
 	}
 	session, err := newKerberosSession(c, endpoint)
@@ -146,7 +146,7 @@ func (c *ClientKerberos) postPayloadContext(ctx context.Context, clt *Client, pa
 // Close releases cached Kerberos credentials and idle HTTP connections.
 func (c *ClientKerberos) Close() error {
 	if c.session == nil {
-		return c.clientRequest.Close()
+		return c.ClientRequest.Close()
 	}
 	return c.session.close()
 }

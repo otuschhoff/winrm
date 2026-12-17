@@ -406,13 +406,6 @@ func (s *controlMasterServer) evictPSRPPool(cfgName string, target *pooledPSRP) 
 	s.mu.Unlock()
 }
 
-func isExpiredRemoteShellError(err error) bool {
-	if fault, ok := errors.AsType[*winrm.SOAPFaultError](err); ok && fault.WSManCode == wsmanCodeInvalidSelectors {
-		return true
-	}
-	return false
-}
-
 func (s *controlMasterServer) handlePSRPExec(msg controlMsg, dec *json.Decoder, send func(controlReply) error) {
 	s.runControlExec(dec, send, func(execCtx context.Context, stdinR *io.PipeReader, stdoutW, stderrW io.Writer, childInterrupts *interruptHandler) (int, error) {
 		entry, err := s.getOrOpenPSRPPool(execCtx, msg.Configuration)
@@ -434,7 +427,7 @@ func (s *controlMasterServer) handlePSRPExec(msg controlMsg, dec *json.Decoder, 
 			psrpParams:    msg.Params,
 			escapeChar:    "none",
 		}, stdinR, stdoutW, stderrW, childInterrupts)
-		if isExpiredRemoteShellError(runErr) {
+		if winrm.IsInvalidSelectors(runErr) {
 			s.evictPSRPPool(msg.Configuration, entry)
 		}
 		return code, runErr

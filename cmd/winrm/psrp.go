@@ -8,9 +8,7 @@ import (
 	"io"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"golang.org/x/term"
@@ -25,103 +23,17 @@ const (
 	tabCompleteTimeout = 3 * time.Second
 )
 
-type cliHostUI struct {
-	mu     sync.Mutex
-	stdin  io.Reader
-	reader *bufio.Reader
-	stdout io.Writer
-	stderr io.Writer
-}
-
-func newCLIHostUI(stdin io.Reader, stdout, stderr io.Writer) *cliHostUI {
-	return &cliHostUI{
-		stdin:  stdin,
-		reader: bufio.NewReader(stdin),
-		stdout: stdout,
-		stderr: stderr,
-	}
-}
-
-func (h *cliHostUI) WriteLine(text string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	_, _ = fmt.Fprintln(h.stdout, text)
-}
-
-func (h *cliHostUI) WriteErrorLine(text string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	_, _ = fmt.Fprintln(h.stderr, text)
-}
-
-func (h *cliHostUI) ReadLine(ctx context.Context) (string, error) {
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	line, err := h.reader.ReadString('\n')
-	if err != nil && !errors.Is(err, io.EOF) {
-		return "", fmt.Errorf("read host line: %w", err)
-	}
-	return strings.TrimRight(line, "\r\n"), nil
-}
-
-func (h *cliHostUI) ReadLineAsSecureString(ctx context.Context) (string, error) {
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-	if f, ok := h.stdin.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
-		return readMaskedTerminalLine(ctx, f, h.stderr)
-	}
-	return h.ReadLine(ctx)
-}
-
-func (h *cliHostUI) PromptForChoice(
-	ctx context.Context,
-	caption, message string,
-	choices []string,
-	defaultChoice int,
-) (int, error) {
-	h.mu.Lock()
-	if caption != "" {
-		_, _ = fmt.Fprintln(h.stderr, caption)
-	}
-	if message != "" {
-		_, _ = fmt.Fprintln(h.stderr, message)
-	}
-	for i, ch := range choices {
-		marker := " "
-		if i == defaultChoice {
-			marker = "*"
-		}
-		_, _ = fmt.Fprintf(h.stderr, "  [%d]%s %s\n", i, marker, ch)
-	}
-	_, _ = fmt.Fprintf(h.stderr, "Choice [%d]: ", defaultChoice)
-	h.mu.Unlock()
-
-	line, err := h.ReadLine(ctx)
-	if err != nil {
-		return 0, err
-	}
-	return matchChoiceAnswer(strings.TrimSpace(line), choices, defaultChoice)
-}
-
-func matchChoiceAnswer(answer string, choices []string, defaultChoice int) (int, error) {
-	if answer == "" {
-		return defaultChoice, nil
-	}
-	if idx, err := strconv.Atoi(answer); err == nil && idx >= 0 && idx < len(choices) {
-		return idx, nil
-	}
-	lowerAns := strings.ToLower(answer)
-	for i, ch := range choices {
-		clean := strings.ToLower(strings.ReplaceAll(ch, "&", ""))
-		if clean == lowerAns || strings.HasPrefix(clean, lowerAns) {
-			return i, nil
+func newCLIHostUI(stdin io.Reader, stdout, stderr io.Writer) *psrp.StreamHostUI {
+	ui := psrp.NewStreamHostUI(stdin, stdout, stderr)
+	if f, ok := stdin.(*os.File); ok {
+		ui.ReadSecureLine = func(ctx context.Context) (string, error) {
+			if term.IsTerminal(int(f.Fd())) {
+				return readMaskedTerminalLine(ctx, f, stderr)
+			}
+			return ui.ReadLine(ctx)
 		}
 	}
-	return 0, fmt.Errorf("invalid choice %q", answer)
+	return ui
 }
 
 func readMaskedTerminalLine(ctx context.Context, input *os.File, stderr io.Writer) (string, error) {

@@ -12,13 +12,21 @@ import (
 	"github.com/otuschhoff/winrm/soap"
 )
 
+// Well-known Windows WS-Management fault codes surfaced in SOAPFaultError.WSManCode.
+const (
+	WSManCodeOperationTimeout = "2150858793"
+	WSManCodeAccessDenied     = "5"
+	WSManCodeInvalidSelectors = "2150858843"
+)
+
 const (
 	faultAction           = "http://schemas.dmtf.org/wbem/wsman/1/wsman/fault"
 	createResponseAction  = "http://schemas.xmlsoap.org/ws/2004/09/transfer/CreateResponse"
 	commandResponseAction = "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/CommandResponse"
 	receiveResponseAction = "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/ReceiveResponse"
 	commandStateDone      = "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/CommandState/Done"
-	operationTimeoutCode  = "2150858793"
+	wsmanHRESULTDenied    = "2147942405"
+	wsmanHexDenied        = "0x80070005"
 	streamNameStdout      = "stdout"
 	streamNameStderr      = "stderr"
 )
@@ -54,7 +62,42 @@ func (e *SOAPFaultError) Error() string {
 
 // Is reports whether the SOAP fault matches target (such as ErrOperationTimeout).
 func (e *SOAPFaultError) Is(target error) bool {
-	return target == ErrOperationTimeout && e.WSManCode == operationTimeoutCode
+	return target == ErrOperationTimeout && e.WSManCode == WSManCodeOperationTimeout
+}
+
+// IsAccessDenied reports whether err contains a SOAPFaultError indicating
+// Windows ERROR_ACCESS_DENIED (WS-Man code 5 / 2147942405 / 0x80070005).
+func IsAccessDenied(err error) bool {
+	fault, ok := errors.AsType[*SOAPFaultError](err)
+	if !ok {
+		return false
+	}
+	return fault.WSManCode == WSManCodeAccessDenied ||
+		fault.WSManCode == wsmanHRESULTDenied ||
+		strings.EqualFold(fault.WSManCode, wsmanHexDenied)
+}
+
+// IsInvalidSelectors reports whether err contains a SOAPFaultError indicating
+// WS-Man InvalidSelectors (2150858843), typically meaning a remote shell or
+// runspace has expired or been deleted.
+func IsInvalidSelectors(err error) bool {
+	fault, ok := errors.AsType[*SOAPFaultError](err)
+	return ok && fault.WSManCode == WSManCodeInvalidSelectors
+}
+
+// HTTPStatusCode extracts the HTTP status code from a WinRM transport error
+// (including HTTP status, content-type, and Kerberos transport errors).
+func HTTPStatusCode(err error) (int, bool) {
+	if statusErr, ok := errors.AsType[interface {
+		error
+		HTTPStatusCode() int
+	}](err); ok && statusErr.HTTPStatusCode() != 0 {
+		return statusErr.HTTPStatusCode(), true
+	}
+	if krbErr, ok := errors.AsType[*KerberosError](err); ok && krbErr.StatusCode != 0 {
+		return krbErr.StatusCode, true
+	}
+	return 0, false
 }
 
 // ExecuteCommandError describes a failure parsing a WinRM command or shell response.
