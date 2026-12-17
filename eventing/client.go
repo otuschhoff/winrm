@@ -74,6 +74,7 @@ type Subscription struct {
 	autoRenew     bool
 	now           func() time.Time
 
+	opMu            sync.Mutex
 	mu              sync.Mutex
 	identifier      string
 	enumContext     string
@@ -192,6 +193,9 @@ func (s *Subscription) Pull(ctx context.Context) (*EventBatch, error) {
 	if s == nil || s.ws == nil {
 		return nil, errors.New("subscription is not initialized")
 	}
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+
 	if err := s.maybeAutoRenew(ctx); err != nil {
 		return nil, err
 	}
@@ -752,7 +756,7 @@ func readPullItems(dec *xml.Decoder, raw []byte) ([][]byte, error) {
 		}
 		switch tok.(type) {
 		case xml.StartElement:
-			itemXML, sliceErr := sliceSkippedElement(dec, raw, startOffset)
+			itemXML, sliceErr := sliceSkippedElementBytes(dec, raw, startOffset)
 			if sliceErr != nil {
 				return nil, sliceErr
 			}
@@ -766,7 +770,7 @@ func readPullItems(dec *xml.Decoder, raw []byte) ([][]byte, error) {
 			if totalBytes > maxPullBatchBytes {
 				return nil, fmt.Errorf("event Pull batch exceeds maximum size %d bytes", maxPullBatchBytes)
 			}
-			items = append(items, []byte(itemXML))
+			items = append(items, itemXML)
 		case xml.EndElement:
 			return items, nil
 		}

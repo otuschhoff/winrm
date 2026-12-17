@@ -405,7 +405,7 @@ func (p *RunspacePool) CopyDirToRemote(ctx context.Context, localDir, remoteDir 
 		if rel == "." {
 			return nil
 		}
-		target := joinRemotePath(remoteDir, filepath.ToSlash(rel))
+		target := JoinRemotePath(remoteDir, filepath.ToSlash(rel))
 		if d.IsDir() {
 			return p.mkdirRemote(ctx, target)
 		}
@@ -626,7 +626,7 @@ func (p *RunspacePool) CopyDirFromRemote(ctx context.Context, remoteDir, localDi
 			}
 			continue
 		}
-		remoteTarget := joinRemotePath(remoteDir, entry.RelPath)
+		remoteTarget := JoinRemotePath(remoteDir, entry.RelPath)
 		if _, err := p.CopyFileFromRemote(ctx, remoteTarget, localTarget, opts); err != nil {
 			return err
 		}
@@ -662,7 +662,9 @@ func (p *RunspacePool) listRemoteDir(ctx context.Context, remoteDir string) ([]r
 	return entries, nil
 }
 
-func joinRemotePath(base, rel string) string {
+// JoinRemotePath joins a remote base directory and relative path using the
+// path separator style detected in base (defaulting to Windows backslash).
+func JoinRemotePath(base, rel string) string {
 	sep := `\`
 	if strings.Contains(base, "/") && !strings.Contains(base, `\`) {
 		sep = "/"
@@ -672,7 +674,7 @@ func joinRemotePath(base, rel string) string {
 	if sep == `\` {
 		trimmedRel = strings.ReplaceAll(trimmedRel, "/", `\`)
 	}
-	if trimmedBase == "" {
+	if trimmedBase == "" || trimmedBase == "." {
 		return trimmedRel
 	}
 	return trimmedBase + sep + trimmedRel

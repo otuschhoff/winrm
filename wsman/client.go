@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/otuschhoff/winrm"
 	"github.com/otuschhoff/winrm/soap"
@@ -69,7 +70,16 @@ type Identity struct {
 // Client executes WS-Management (DMTF DSP0226 / MS-WSMV) operations over an
 // authenticated *winrm.Client transport.
 type Client struct {
-	base *winrm.Client
+	base       *winrm.Client
+	idMu       sync.Mutex
+	cachedID   *Identity
+	idInFlight *identifyCall
+}
+
+type identifyCall struct {
+	done chan struct{}
+	id   *Identity
+	err  error
 }
 
 // NewClient wraps an existing *winrm.Client for general WS-Management operations.
@@ -85,11 +95,59 @@ func (c *Client) Base() *winrm.Client {
 	return c.base
 }
 
-// Identify queries the WS-Management endpoint's protocol version and product metadata.
+// Identify queries the WS-Management endpoint's protocol version and product
+// metadata. Successful results are cached per Client and concurrent calls
+// coalesce onto a single in-flight SOAP round trip.
 func (c *Client) Identify(ctx context.Context) (*Identity, error) {
 	if c == nil || c.base == nil {
 		return nil, errors.New("wsman client is not initialized")
 	}
+	for {
+		c.idMu.Lock()
+		if c.cachedID != nil {
+			cp := *c.cachedID
+			c.idMu.Unlock()
+			return &cp, nil
+		}
+		if call := c.idInFlight; call != nil {
+			c.idMu.Unlock()
+			select {
+			case <-call.done:
+				if call.err != nil {
+					return nil, call.err
+				}
+				cp := *call.id
+				return &cp, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		call := &identifyCall{done: make(chan struct{})}
+		c.idInFlight = call
+		c.idMu.Unlock()
+
+		id, err := c.fetchIdentify(ctx)
+		call.id = id
+		call.err = err
+
+		c.idMu.Lock()
+		if err == nil && id != nil {
+			cp := *id
+			c.cachedID = &cp
+		}
+		c.idInFlight = nil
+		close(call.done)
+		c.idMu.Unlock()
+
+		if err != nil {
+			return nil, err
+		}
+		cp := *id
+		return &cp, nil
+	}
+}
+
+func (c *Client) fetchIdentify(ctx context.Context) (*Identity, error) {
 	msg := soap.NewMessage()
 	msg.Header().Build()
 	msg.CreateBodyElement("Identify", soap.DOM_NS_WSMAN_ID)

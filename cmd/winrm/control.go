@@ -102,20 +102,27 @@ type pooledPSRP struct {
 }
 
 type controlMasterServer struct {
-	client     *winrm.Client
-	host       string
-	user       string
-	socketPath string
-	persist    time.Duration
-	listener   net.Listener
-	ctx        context.Context
-	cancel     context.CancelFunc
-	stopOnce   sync.Once
-	wg         sync.WaitGroup
-	mu         sync.Mutex
-	active     int
-	idleTimer  *time.Timer
-	psrpPools  map[string]*pooledPSRP
+	client      *winrm.Client
+	host        string
+	user        string
+	socketPath  string
+	persist     time.Duration
+	listener    net.Listener
+	ctx         context.Context
+	cancel      context.CancelFunc
+	stopOnce    sync.Once
+	wg          sync.WaitGroup
+	mu          sync.Mutex
+	active      int
+	idleTimer   *time.Timer
+	psrpPools   map[string]*pooledPSRP
+	psrpOpening map[string]*psrpPoolOpenCall
+}
+
+type psrpPoolOpenCall struct {
+	done  chan struct{}
+	entry *pooledPSRP
+	err   error
 }
 
 func startControlMaster(ctx context.Context, client *winrm.Client, o options, socketPath string) (*controlMasterServer, error) {
@@ -145,15 +152,16 @@ func startControlMaster(ctx context.Context, client *winrm.Client, o options, so
 
 	masterCtx, cancel := context.WithCancel(ctx)
 	srv := &controlMasterServer{
-		client:     client,
-		host:       o.host,
-		user:       o.user,
-		socketPath: socketPath,
-		persist:    persist,
-		listener:   listener,
-		ctx:        masterCtx,
-		psrpPools:  make(map[string]*pooledPSRP),
-		cancel:     cancel,
+		client:      client,
+		host:        o.host,
+		user:        o.user,
+		socketPath:  socketPath,
+		persist:     persist,
+		listener:    listener,
+		ctx:         masterCtx,
+		psrpPools:   make(map[string]*pooledPSRP),
+		psrpOpening: make(map[string]*psrpPoolOpenCall),
+		cancel:      cancel,
 	}
 	go func() {
 		<-masterCtx.Done()
@@ -342,32 +350,52 @@ func (s *controlMasterServer) getOrOpenPSRPPool(ctx context.Context, cfgName str
 	if key == "" {
 		key = psrp.DefaultConfiguration
 	}
-	s.mu.Lock()
-	if existing, ok := s.psrpPools[key]; ok {
-		if existing.pool.State() == psrp.RunspacePoolOpened {
-			s.mu.Unlock()
-			return existing, nil
+	for {
+		s.mu.Lock()
+		if existing, ok := s.psrpPools[key]; ok {
+			if existing.pool.State() == psrp.RunspacePoolOpened {
+				s.mu.Unlock()
+				return existing, nil
+			}
+			delete(s.psrpPools, key)
 		}
-		delete(s.psrpPools, key)
-	}
-	s.mu.Unlock()
-
-	pool, err := psrp.OpenRunspacePool(ctx, wsman.NewClient(s.client), psrp.PoolOptions{
-		ConfigurationName: key,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("open pooled PSRP runspace pool %q: %w", key, err)
-	}
-	entry := &pooledPSRP{pool: pool}
-	s.mu.Lock()
-	if existing, ok := s.psrpPools[key]; ok && existing.pool.State() == psrp.RunspacePoolOpened {
+		if call, inFlight := s.psrpOpening[key]; inFlight {
+			s.mu.Unlock()
+			select {
+			case <-call.done:
+				if call.err != nil {
+					return nil, call.err
+				}
+				return call.entry, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		call := &psrpPoolOpenCall{done: make(chan struct{})}
+		if s.psrpOpening == nil {
+			s.psrpOpening = make(map[string]*psrpPoolOpenCall)
+		}
+		s.psrpOpening[key] = call
 		s.mu.Unlock()
-		_ = pool.Close(context.WithoutCancel(ctx))
-		return existing, nil
+
+		pool, err := psrp.OpenRunspacePool(ctx, wsman.NewClient(s.client), psrp.PoolOptions{
+			ConfigurationName: key,
+		})
+		if err != nil {
+			call.err = fmt.Errorf("open pooled PSRP runspace pool %q: %w", key, err)
+		} else {
+			call.entry = &pooledPSRP{pool: pool}
+		}
+
+		s.mu.Lock()
+		delete(s.psrpOpening, key)
+		if call.err == nil {
+			s.psrpPools[key] = call.entry
+		}
+		close(call.done)
+		s.mu.Unlock()
+		return call.entry, call.err
 	}
-	s.psrpPools[key] = entry
-	s.mu.Unlock()
-	return entry, nil
 }
 
 func (s *controlMasterServer) runControlExec(
@@ -490,7 +518,7 @@ func (s *controlMasterServer) handleSCPExec(msg controlMsg, dec *json.Decoder, s
 			quiet:         msg.SCPQuiet,
 			scpSources:    msg.SCPSources,
 			scpDest:       msg.SCPDest,
-		}, stdoutW, stderrW)
+		}, stderrW)
 	})
 }
 
@@ -570,6 +598,8 @@ func sendControlCommand(ctx context.Context, socketPath, command string, stdout 
 		return exitCodeGeneral, fmt.Errorf("connect control socket %q: %w", socketPath, err)
 	}
 	defer func() { _ = conn.Close() }()
+	stopClose := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stopClose()
 
 	if encErr := json.NewEncoder(conn).Encode(controlMsg{Type: cmd}); encErr != nil {
 		return exitCodeGeneral, fmt.Errorf("send control command %q: %w", cmd, encErr)
@@ -620,7 +650,10 @@ func runViaControlSocket(
 	if o.shell == shellPSRP || o.shell == shellCIM || o.shell == shellEvents || o.shell == shellSCP {
 		cmdStr = o.command
 	}
-	scpSources, scpDest := absolutizeLocalSCPPaths(o)
+	scpSources, scpDest, absErr := absolutizeLocalSCPPaths(o)
+	if absErr != nil {
+		return exitCodeGeneral, absErr
+	}
 	if err := send(controlMsg{
 		Type:               "exec",
 		Shell:              o.shell,

@@ -50,10 +50,15 @@ type RunspacePool struct {
 	mu               sync.Mutex
 	state            RunspacePoolState
 	closed           bool
+	closeOnce        sync.Once
+	closeDone        chan struct{}
+	closeErr         error
 	serverCapability *PSObject
 	brokenReason     *ErrorRecord
 	rsaKey           *rsa.PrivateKey
 	sessionKey       []byte
+	keyExchangeDone  chan struct{}
+	keyExchangeErr   error
 }
 
 // OpenRunspacePool creates a WS-Man PowerShell shell, sends SESSION_CAPABILITY
@@ -125,27 +130,50 @@ func (p *RunspacePool) State() RunspacePoolState {
 }
 
 // Close deletes the remote WS-Man shell and marks the RunspacePool closed.
-// Calling Close multiple times is safe and idempotent.
+// Calling Close multiple times is safe and idempotent; concurrent callers
+// await the same remote deletion result.
 func (p *RunspacePool) Close(ctx context.Context) error {
 	if p == nil {
 		return nil
 	}
 	p.mu.Lock()
-	if p.closed {
-		p.mu.Unlock()
-		return nil
+	if p.closeDone == nil {
+		p.closeDone = make(chan struct{})
 	}
-	p.closed = true
-	p.state = RunspacePoolClosing
+	done := p.closeDone
 	p.mu.Unlock()
 
-	err := p.shell.delete(ctx)
+	p.closeOnce.Do(func() {
+		defer close(done)
+		p.mu.Lock()
+		if p.closed {
+			p.mu.Unlock()
+			return
+		}
+		p.closed = true
+		p.state = RunspacePoolClosing
+		p.mu.Unlock()
 
+		deleteCtx := ctx
+		var cancel context.CancelFunc
+		if deleteCtx == nil || deleteCtx.Err() != nil {
+			deleteCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+			defer cancel()
+		}
+		err := p.shell.delete(deleteCtx)
+
+		p.mu.Lock()
+		clear(p.sessionKey)
+		p.sessionKey = nil
+		p.rsaKey = nil
+		p.state = RunspacePoolClosed
+		p.closeErr = err
+		p.mu.Unlock()
+	})
+
+	<-done
 	p.mu.Lock()
-	clear(p.sessionKey)
-	p.sessionKey = nil
-	p.rsaKey = nil
-	p.state = RunspacePoolClosed
+	err := p.closeErr
 	p.mu.Unlock()
 	return err
 }

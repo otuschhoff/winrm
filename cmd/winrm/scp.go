@@ -9,6 +9,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/otuschhoff/winrm"
 	"github.com/otuschhoff/winrm/psrp"
@@ -19,6 +20,7 @@ const (
 	shellSCP            = "scp"
 	shortHashDisplayLen = 12
 	minSCPOperands      = 2
+	scpCloseTimeout     = 5 * time.Second
 )
 
 type scpEndpoint struct {
@@ -26,10 +28,6 @@ type scpEndpoint struct {
 	user   string
 	host   string
 	path   string
-}
-
-func isASCIIAlpha(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
 }
 
 // parseSCPEndpoint parses an scp-style operand ([user@]host:path or local path).
@@ -46,7 +44,7 @@ func parseSCPEndpoint(raw string) (scpEndpoint, error) {
 		return scpEndpoint{path: raw}, nil
 	}
 	// Windows local drive letter (e.g. C:\foo or D:/bar).
-	if len(raw) >= 2 && isASCIIAlpha(raw[0]) && raw[1] == ':' {
+	if len(raw) >= 2 && ((raw[0] >= 'a' && raw[0] <= 'z') || (raw[0] >= 'A' && raw[0] <= 'Z')) && raw[1] == ':' {
 		return scpEndpoint{path: raw}, nil
 	}
 	// Bracketed IPv6 remote endpoint: [user@][::1]:path
@@ -116,13 +114,11 @@ func assignSCPOperands(o *options, sources []scpEndpoint, target scpEndpoint) er
 			remoteSources++
 		}
 	}
+	var remoteEP scpEndpoint
 	switch {
 	case remoteSources == 0 && target.remote:
 		o.scpUpload = true
-		o.scpSources = collectSCPPaths(sources)
-		o.scpDest = target.path
-		assignSCPTargetHost(o, target)
-		return nil
+		remoteEP = target
 	case remoteSources == len(sources) && !target.remote:
 		first := sources[0]
 		for _, s := range sources[1:] {
@@ -131,40 +127,33 @@ func assignSCPOperands(o *options, sources []scpEndpoint, target scpEndpoint) er
 			}
 		}
 		o.scpUpload = false
-		o.scpSources = collectSCPPaths(sources)
-		o.scpDest = target.path
-		assignSCPTargetHost(o, first)
-		return nil
+		remoteEP = first
 	case remoteSources > 0 && target.remote:
 		return errors.New("remote-to-remote copy is not supported; download locally first")
 	default:
 		return errors.New("pscp requires one remote operand ([user@]host:path) and one local operand")
 	}
-}
 
-func collectSCPPaths(endpoints []scpEndpoint) []string {
-	paths := make([]string, len(endpoints))
-	for i, ep := range endpoints {
+	paths := make([]string, len(sources))
+	for i, ep := range sources {
 		paths[i] = ep.path
 	}
-	return paths
-}
-
-func assignSCPTargetHost(o *options, ep scpEndpoint) {
+	o.scpSources = paths
+	o.scpDest = target.path
 	if o.host == "" {
-		o.host = ep.host
+		o.host = remoteEP.host
 	}
-	if o.user == "" && ep.user != "" {
-		o.user = ep.user
+	if o.user == "" && remoteEP.user != "" {
+		o.user = remoteEP.user
 	}
+	return nil
 }
 
 func runClientSCP(
 	ctx context.Context,
 	client *winrm.Client,
 	o options,
-	stdout, stderr io.Writer,
-	_ *interruptHandler,
+	stderr io.Writer,
 ) (int, error) {
 	pool, err := psrp.OpenRunspacePool(ctx, wsman.NewClient(client), psrp.PoolOptions{
 		ConfigurationName: o.configuration,
@@ -175,8 +164,10 @@ func runClientSCP(
 		}
 		return exitCodeGeneral, withOperation("open PSRP session for pscp on "+o.host, "Could not open a PSRP RunspacePool for file transfer. Check the WinRM listener and permissions; see Details.", err)
 	}
-	code, runErr := runSCPTransfer(ctx, pool, o, stdout, stderr)
-	closeErr := withOperation("close PSRP runspace pool", "Could not close the remote PSRP RunspacePool.", pool.Close(context.WithoutCancel(ctx)))
+	code, runErr := runSCPTransfer(ctx, pool, o, stderr)
+	closeCtx, cancelClose := context.WithTimeout(context.WithoutCancel(ctx), scpCloseTimeout)
+	defer cancelClose()
+	closeErr := withOperation("close PSRP runspace pool", "Could not close the remote PSRP RunspacePool.", pool.Close(closeCtx))
 	if ctx.Err() != nil {
 		return exitCodeInterrupt, errors.Join(ctx.Err(), closeErr)
 	}
@@ -187,15 +178,21 @@ func runSCPTransfer(
 	ctx context.Context,
 	pool *psrp.RunspacePool,
 	o options,
-	_, stderr io.Writer,
+	stderr io.Writer,
 ) (int, error) {
 	if o.scpUpload {
 		if err := runSCPUpload(ctx, pool, o, stderr); err != nil {
+			if ctx.Err() != nil {
+				return exitCodeInterrupt, ctx.Err()
+			}
 			return exitCodeGeneral, withOperation("upload via pscp", "File upload over PSRP failed. See Details.", err)
 		}
 		return 0, nil
 	}
 	if err := runSCPDownload(ctx, pool, o, stderr); err != nil {
+		if ctx.Err() != nil {
+			return exitCodeInterrupt, ctx.Err()
+		}
 		return exitCodeGeneral, withOperation("download via pscp", "File download over PSRP failed. See Details.", err)
 	}
 	return 0, nil
@@ -216,6 +213,9 @@ func runSCPUpload(ctx context.Context, pool *psrp.RunspacePool, o options, stder
 
 	opts := psrp.CopyOptions{PreserveTimes: o.scpPreserve}
 	for _, src := range o.scpSources {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := uploadSingleSCPSource(ctx, pool, src, o.scpDest, destIsDir, o, opts, stderr); err != nil {
 			return err
 		}
@@ -232,14 +232,14 @@ func uploadSingleSCPSource(
 	opts psrp.CopyOptions,
 	stderr io.Writer,
 ) error {
-	cleanSrc := filepath.Clean(src)
+	cleanSrc := filepath.Clean(expandHomePath(src))
 	fi, err := os.Stat(cleanSrc)
 	if err != nil {
 		return fmt.Errorf("stat local source %q: %w", cleanSrc, err)
 	}
 	target := dest
 	if destIsDir {
-		target = joinRemoteSCPPath(dest, filepath.Base(cleanSrc))
+		target = psrp.JoinRemotePath(dest, filepath.Base(cleanSrc))
 	}
 	if fi.IsDir() {
 		if !o.scpRecursive {
@@ -264,7 +264,8 @@ func uploadSingleSCPSource(
 }
 
 func runSCPDownload(ctx context.Context, pool *psrp.RunspacePool, o options, stderr io.Writer) error {
-	cleanDest := filepath.Clean(o.scpDest)
+	expandedDest := expandHomePath(o.scpDest)
+	cleanDest := filepath.Clean(expandedDest)
 	fi, statErr := os.Stat(cleanDest)
 	destExists := statErr == nil && fi != nil
 	destIsDir := (destExists && fi.IsDir()) || strings.HasSuffix(o.scpDest, string(os.PathSeparator)) || strings.HasSuffix(o.scpDest, "/")
@@ -277,6 +278,9 @@ func runSCPDownload(ctx context.Context, pool *psrp.RunspacePool, o options, std
 
 	opts := psrp.CopyOptions{PreserveTimes: o.scpPreserve}
 	for _, src := range o.scpSources {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := downloadSingleSCPSource(ctx, pool, src, cleanDest, destIsDir, o, opts, stderr); err != nil {
 			return err
 		}
@@ -300,10 +304,16 @@ func downloadSingleSCPSource(
 	if !info.Exists {
 		return fmt.Errorf("remote path %q does not exist", src)
 	}
-	base := remotePathBase(src)
+	base, err := safeRemotePathBase(src)
+	if err != nil {
+		return err
+	}
 	localTarget := cleanDest
 	if destIsDir {
 		localTarget = filepath.Join(cleanDest, base)
+		if infoLstat, lstatErr := os.Lstat(localTarget); lstatErr == nil && infoLstat.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("local destination %q must not be a symlink", localTarget)
+		}
 	}
 	if info.IsDir {
 		if !o.scpRecursive {
@@ -327,25 +337,16 @@ func downloadSingleSCPSource(
 	return nil
 }
 
-func joinRemoteSCPPath(base, leaf string) string {
-	sep := `\`
-	if strings.Contains(base, "/") && !strings.Contains(base, `\`) {
-		sep = "/"
-	}
-	trimmed := strings.TrimRight(base, `\/`)
-	if trimmed == "" || trimmed == "." {
-		return leaf
-	}
-	return trimmed + sep + leaf
-}
-
-func remotePathBase(remote string) string {
+func safeRemotePathBase(remote string) (string, error) {
 	normalized := strings.ReplaceAll(strings.TrimRight(remote, `\/`), `\`, "/")
 	base := path.Base(normalized)
-	if base == "" || base == "." || base == "/" {
-		return "download"
+	if base == ".." {
+		return "", fmt.Errorf("remote path %q has unsafe parent directory segment", remote)
 	}
-	return base
+	if base == "" || base == "." || base == "/" {
+		return "download", nil
+	}
+	return base, nil
 }
 
 func reportSCPProgress(w io.Writer, name string, res *psrp.CopyResult) {
@@ -377,32 +378,38 @@ func formatByteCount(n int64) string {
 	}
 }
 
-func absolutizeLocalSCPPaths(o options) ([]string, string) {
+func absolutizeLocalSCPPaths(o options) ([]string, string, error) {
 	if o.shell != shellSCP {
-		return o.scpSources, o.scpDest
+		return o.scpSources, o.scpDest, nil
 	}
 	sources := append([]string(nil), o.scpSources...)
 	if o.scpUpload {
 		for i, src := range sources {
-			if abs, err := filepath.Abs(src); err == nil {
-				sources[i] = abs
+			abs, err := filepath.Abs(expandHomePath(src))
+			if err != nil {
+				return nil, "", fmt.Errorf("resolve local source path %q: %w", src, err)
 			}
+			sources[i] = abs
 		}
-		return sources, o.scpDest
+		return sources, o.scpDest, nil
 	}
-	return sources, absolutizeLocalDest(o.scpDest)
+	dest, err := absolutizeLocalDest(o.scpDest)
+	if err != nil {
+		return nil, "", err
+	}
+	return sources, dest, nil
 }
 
-func absolutizeLocalDest(dest string) string {
+func absolutizeLocalDest(dest string) (string, error) {
 	if dest == "" {
-		return ""
+		return "", nil
 	}
-	abs, err := filepath.Abs(dest)
+	abs, err := filepath.Abs(expandHomePath(dest))
 	if err != nil {
-		return dest
+		return "", fmt.Errorf("resolve local destination path %q: %w", dest, err)
 	}
 	if strings.HasSuffix(dest, string(os.PathSeparator)) || strings.HasSuffix(dest, "/") {
-		return abs + string(os.PathSeparator)
+		return abs + string(os.PathSeparator), nil
 	}
-	return abs
+	return abs, nil
 }

@@ -44,6 +44,7 @@ type Command struct {
 	done       chan struct{}
 	doneOnce   sync.Once
 	startOnce  sync.Once
+	stopWatch  func() bool
 	stateMu    sync.RWMutex
 	signalOnce sync.Once
 	signalGate chan struct{}
@@ -76,26 +77,19 @@ func newCommandWithOutput(ctx context.Context, shell *Shell, ids string, startOu
 		return nil, err
 	}
 
+	command.stopWatch = context.AfterFunc(command.ctx, func() {
+		select {
+		case <-command.done:
+			return
+		default:
+			command.interruptOutput(command.ctx.Err())
+		}
+	})
 	if startOutput {
 		command.startOutput()
 	}
-	go command.watchCancellation()
 
 	return command, nil
-}
-
-func (c *Command) watchCancellation() {
-	select {
-	case <-c.done:
-		return
-	case <-c.ctx.Done():
-		select {
-		case <-c.done:
-			return
-		default:
-			c.interruptOutput(c.ctx.Err())
-		}
-	}
 }
 
 func (c *Command) interruptOutput(err error) {
@@ -146,6 +140,9 @@ func (c *Command) cleanupAfterCancellation(cause error) {
 
 func (c *Command) finish(err error) {
 	c.doneOnce.Do(func() {
+		if c.stopWatch != nil {
+			c.stopWatch()
+		}
 		c.stateMu.Lock()
 		c.err = err
 		c.stateMu.Unlock()

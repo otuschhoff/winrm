@@ -75,18 +75,57 @@ func ParseRSAPublicKeyBlob(blob []byte) (*rsa.PublicKey, error) {
 
 // ExchangeSessionKey completes the MS-PSRP §3.1.5.2 PUBLIC_KEY /
 // ENCRYPTED_SESSION_KEY handshake so SecureString values can be transmitted.
-// Calling ExchangeSessionKey after a key is already negotiated is a no-op.
+// Calling ExchangeSessionKey after a key is already negotiated is a no-op, and
+// concurrent callers coalesce onto a single in-flight handshake.
 func (p *RunspacePool) ExchangeSessionKey(ctx context.Context) error {
 	if p == nil {
 		return errors.New("runspace pool is nil")
 	}
-	p.mu.Lock()
-	if len(p.sessionKey) == aes256KeyLength {
+	for {
+		p.mu.Lock()
+		if len(p.sessionKey) == aes256KeyLength {
+			p.mu.Unlock()
+			return nil
+		}
+		if waitCh := p.keyExchangeDone; waitCh != nil {
+			p.mu.Unlock()
+			select {
+			case <-waitCh:
+				p.mu.Lock()
+				hasKey := len(p.sessionKey) == aes256KeyLength
+				err := p.keyExchangeErr
+				p.mu.Unlock()
+				if hasKey {
+					return nil
+				}
+				if err != nil {
+					return err
+				}
+				continue
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		doneCh := make(chan struct{})
+		p.keyExchangeDone = doneCh
+		p.keyExchangeErr = nil
 		p.mu.Unlock()
-		return nil
-	}
-	p.mu.Unlock()
 
+		err := p.performSessionKeyExchange(ctx)
+
+		p.mu.Lock()
+		if err != nil {
+			p.rsaKey = nil
+		}
+		p.keyExchangeErr = err
+		p.keyExchangeDone = nil
+		close(doneCh)
+		p.mu.Unlock()
+		return err
+	}
+}
+
+func (p *RunspacePool) performSessionKeyExchange(ctx context.Context) error {
 	priv, err := rsa.GenerateKey(rand.Reader, psrpRSAKeyBits)
 	if err != nil {
 		return fmt.Errorf("generate PSRP RSA key: %w", err)

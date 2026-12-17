@@ -124,17 +124,27 @@ func ExtractBookmarkFromXML(raw []byte) (string, error) {
 	}
 }
 
-func sliceSkippedElement(dec *xml.Decoder, trimmed []byte, startOffset int64) (string, error) {
+func sliceSkippedElementBytes(dec *xml.Decoder, trimmed []byte, startOffset int64) ([]byte, error) {
 	if skipErr := dec.Skip(); skipErr != nil {
-		return "", fmt.Errorf("read BookmarkList element: %w", skipErr)
+		return nil, fmt.Errorf("read XML element: %w", skipErr)
 	}
 	endOffset := dec.InputOffset()
 	if startOffset < 0 || endOffset <= startOffset || int(endOffset) > len(trimmed) {
-		return "", errors.New("invalid BookmarkList byte offsets")
+		return nil, errors.New("invalid XML element byte offsets")
 	}
 	slice := bytes.TrimSpace(trimmed[startOffset:endOffset])
 	if idx := bytes.IndexByte(slice, '<'); idx > 0 {
 		slice = slice[idx:]
 	}
-	return string(slice), nil
+	out := make([]byte, len(slice))
+	copy(out, slice)
+	return out, nil
+}
+
+func sliceSkippedElement(dec *xml.Decoder, trimmed []byte, startOffset int64) (string, error) {
+	b, err := sliceSkippedElementBytes(dec, trimmed, startOffset)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
 }

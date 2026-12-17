@@ -134,10 +134,18 @@ func (pl *Pipeline) Start(ctx context.Context) error {
 	payload := buildCreatePipelinePayload(pl.commands)
 	frags, err := pl.pool.encodeFragments(MessageCreatePipeline, pl.id, payload)
 	if err != nil {
+		pl.mu.Lock()
+		pl.started = false
+		pl.state = PipelineNotStarted
+		pl.mu.Unlock()
 		return err
 	}
 	cmdID, err := pl.pool.shell.startCommand(ctx, strings.ToUpper(pl.id.String()), frags[0])
 	if err != nil {
+		pl.mu.Lock()
+		pl.started = false
+		pl.state = PipelineNotStarted
+		pl.mu.Unlock()
 		return err
 	}
 	pl.mu.Lock()
@@ -146,6 +154,12 @@ func (pl *Pipeline) Start(ctx context.Context) error {
 
 	for _, extra := range frags[1:] {
 		if sendErr := pl.pool.shell.send(ctx, "stdin", cmdID, extra); sendErr != nil {
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+			_ = pl.pool.shell.signal(cleanupCtx, cmdID, signalTerminate)
+			cancel()
+			pl.mu.Lock()
+			pl.state = PipelineFailed
+			pl.mu.Unlock()
 			return sendErr
 		}
 	}

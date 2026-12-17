@@ -340,6 +340,17 @@ func TestPSCPUploadDownloadAndControlMaster(t *testing.T) {
 	}
 }
 
+func TestSafeRemotePathBaseRejectsTraversal(t *testing.T) {
+	for _, bad := range []string{"..", "foo/..", `C:\foo\..`} {
+		if _, err := safeRemotePathBase(bad); err == nil {
+			t.Fatalf("safeRemotePathBase(%q) should fail", bad)
+		}
+	}
+	if base, err := safeRemotePathBase(`C:\Temp\report.txt`); err != nil || base != "report.txt" {
+		t.Fatalf("safeRemotePathBase valid = (%q, %v)", base, err)
+	}
+}
+
 func extractStreamTagText(body string) string {
 	sIdx := strings.Index(body, "<rsp:Stream ")
 	if sIdx < 0 {

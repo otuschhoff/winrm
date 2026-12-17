@@ -44,6 +44,7 @@ type Enumerator struct {
 	maxElements   int
 	maxCharacters int
 
+	opMu          sync.Mutex
 	mu            sync.Mutex
 	enumContext   string
 	initialItems  [][]byte
@@ -112,6 +113,8 @@ func (e *Enumerator) NextBatch(ctx context.Context) ([][]byte, bool, error) {
 	if e == nil || e.client == nil {
 		return nil, true, errors.New("enumerator is not initialized")
 	}
+	e.opMu.Lock()
+	defer e.opMu.Unlock()
 
 	e.mu.Lock()
 	if e.hasInitial {
@@ -161,6 +164,8 @@ func (e *Enumerator) Release(ctx context.Context) error {
 	if e == nil || e.client == nil {
 		return nil
 	}
+	e.opMu.Lock()
+	defer e.opMu.Unlock()
 
 	e.mu.Lock()
 	if e.released || e.endOfSequence || e.enumContext == "" {

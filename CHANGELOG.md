@@ -5,6 +5,35 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.4] - 2026-12-17
+
+### Added
+
+- Added `(*winrm.Client).CloseWithContext` (`client.go`) and exported `psrp.JoinRemotePath` (`psrp/copy.go`).
+
+### Changed
+
+- **Concurrency coalescing & caching:**
+  - Added per-configuration in-flight coalescing (`psrpOpening`) to `ControlMaster` `getOrOpenPSRPPool` (`cmd/winrm/control.go`).
+  - Coalesced concurrent `(*psrp.RunspacePool).ExchangeSessionKey` calls per pool with cancellation-aware waiters (`psrp/crypto.go`, `psrp/runspace.go`).
+  - Cached successful `(*wsman.Client).Identify` responses and coalesced concurrent in-flight calls (`wsman/client.go`).
+- **Context control, scalability & allocations:**
+  - Replaced the per-command `watchCancellation` goroutine in `winrm.Command` with `context.AfterFunc` (`command.go`).
+  - Split `outMu` and `inMu` on `psrp.StreamHostUI` so output writes never block behind `ReadLine` and `PromptForChoice` serializes the full prompt+read transaction (`psrp/host.go`).
+  - Eliminated intermediate `string` → `[]byte` double copies per event in `eventing.readPullItems` via `sliceSkippedElementBytes` (`eventing/bookmark.go`, `eventing/client.go`).
+  - Deduplicated `joinRemoteSCPPath` onto `psrp.JoinRemotePath` and removed unused parameters and trivial single-use wrappers in `cmd/winrm/scp.go`.
+
+### Fixed
+
+- **Operation serialization & lifecycle:**
+  - Serialized `(*wsman.Enumerator).NextBatch`/`Release` and `(*eventing.Subscription).Pull` with operation mutexes (`opMu`) to prevent concurrent pulls from racing on `EnumerationContext` or event bookmarks (`wsman/enumerate.go`, `eventing/client.go`).
+  - Synchronized `(*psrp.RunspacePool).Close` with `sync.Once` + `closeDone` (preserving disconnected-shell skip semantics) and added a bounded cleanup timeout when the caller context is already canceled (`psrp/runspace.go`).
+  - Rolled back `started`/`state` in `(*psrp.Pipeline).Start` on pre-command failures and added best-effort remote `signalTerminate` cleanup if extra fragment sends fail (`psrp/pipeline.go`).
+  - Attached `context.AfterFunc` cancellation to `sendControlCommand` (`cmd/winrm/control.go`).
+- **`pscp` security & context handling (`cmd/winrm/scp.go`):**
+  - Added a bounded `5s` timeout on `pool.Close` in `runClientSCP` and checked `ctx.Err()` across `runSCPTransfer`, `runSCPUpload`, and `runSCPDownload`.
+  - Rejected `..` path traversal in `safeRemotePathBase` and existing symlinks at `localTarget` on single-file downloads, expanded `~` paths via `expandHomePath`, and propagated `filepath.Abs` errors from `absolutizeLocalSCPPaths`.
+
 ## [0.5.3] - 2026-12-17
 
 ### Added
@@ -216,6 +245,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Initial publication of `github.com/otuschhoff/winrm` with pure-Go Kerberos/SPNEGO transport and diagnostics.
 
+[0.5.4]: https://github.com/otuschhoff/winrm/compare/v0.5.3...v0.5.4
 [0.5.3]: https://github.com/otuschhoff/winrm/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/otuschhoff/winrm/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/otuschhoff/winrm/compare/v0.5.0...v0.5.1

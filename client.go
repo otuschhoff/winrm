@@ -215,21 +215,32 @@ func (c *Client) sendPayloadContext(ctx context.Context, request *soap.SoapMessa
 	return c.sendRequestContext(ctx, request)
 }
 
-// Close releases resources held by transports that require explicit cleanup.
+// Close releases resources held by transports that require explicit cleanup
+// using the default cleanup timeout.
 func (c *Client) Close() error {
+	cleanupContext, cancel := context.WithTimeout(context.Background(), commandCleanupTimeout)
+	defer cancel()
+	return c.CloseWithContext(cleanupContext)
+}
+
+// CloseWithContext releases active operations, commands, shells, and transport
+// resources bounded by ctx.
+func (c *Client) CloseWithContext(ctx context.Context) error {
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), commandCleanupTimeout)
+		defer cancel()
+	}
 	c.initLifecycle()
 	c.closeOnce.Do(func() {
-		c.closeErr = c.closeResources()
+		c.closeErr = c.closeResources(ctx)
 		close(c.closeDone)
 	})
 	<-c.closeDone
 	return c.closeErr
 }
 
-func (c *Client) closeResources() error {
-	cleanupContext, cancel := context.WithTimeout(context.Background(), commandCleanupTimeout)
-	defer cancel()
-
+func (c *Client) closeResources(cleanupContext context.Context) error {
 	operationsDone := c.cancelActiveOperations()
 	operationsTimedOut, cleanupErr := waitOperationsForClose(cleanupContext, operationsDone)
 	commands, shells := c.snapshotActiveResources(operationsTimedOut)

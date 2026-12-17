@@ -3,6 +3,7 @@ package psrp
 import (
 	"bytes"
 	"context"
+	"io"
 	"strings"
 	"testing"
 )
@@ -31,5 +32,29 @@ func TestStreamHostUI(t *testing.T) {
 	sec, err := ui.ReadLineAsSecureString(context.Background())
 	if err != nil || sec != "masked-secret" {
 		t.Fatalf("ReadLineAsSecureString = (%q, %v), want (masked-secret, nil)", sec, err)
+	}
+}
+
+func TestStreamHostUIWriteDoesNotBlockBehindRead(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer func() { _ = pw.Close() }()
+	var stdout bytes.Buffer
+	ui := NewStreamHostUI(pr, &stdout, io.Discard)
+
+	readDone := make(chan string, 1)
+	go func() {
+		line, _ := ui.ReadLine(context.Background())
+		readDone <- line
+	}()
+
+	// WriteLine must complete even while ReadLine is blocked on pr.
+	ui.WriteLine("concurrent-output")
+	if stdout.String() != "concurrent-output\n" {
+		t.Fatalf("stdout = %q, want concurrent-output\\n", stdout.String())
+	}
+
+	_, _ = io.WriteString(pw, "unblock\n")
+	if got := <-readDone; got != "unblock" {
+		t.Fatalf("ReadLine = %q, want unblock", got)
 	}
 }

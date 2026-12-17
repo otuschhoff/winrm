@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/otuschhoff/winrm"
@@ -231,6 +233,36 @@ func TestClientCRUDAndInvoke(t *testing.T) {
 	}
 	if _, err := client.Invoke(ctx, RequestOptions{}, nil); err == nil {
 		t.Fatal("expected error for Invoke without Action")
+	}
+}
+
+func TestIdentifyCoalescesAndCaches(t *testing.T) {
+	var hits atomic.Int32
+	client, _ := newTestWSManClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "application/soap+xml;charset=UTF-8")
+		_, _ = io.WriteString(w, `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><wsmid:IdentifyResponse xmlns:wsmid="http://schemas.dmtf.org/wbem/wsman/identity/1/wsmanidentity.xsd"><wsmid:ProtocolVersion>http://schemas.dmtf.org/wbem/wsman/1/wsman.xsd</wsmid:ProtocolVersion><wsmid:ProductVendor>Microsoft Corporation</wsmid:ProductVendor><wsmid:ProductVersion>OS: 10.0</wsmid:ProductVersion></wsmid:IdentifyResponse></s:Body></s:Envelope>`)
+	})
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			id, err := client.Identify(context.Background())
+			if err != nil {
+				t.Errorf("Identify: %v", err)
+				return
+			}
+			if id.ProductVendor != "Microsoft Corporation" {
+				t.Errorf("ProductVendor = %q", id.ProductVendor)
+			}
+		}()
+	}
+	wg.Wait()
+
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("Identify round trips = %d, want 1 (coalesced + cached)", got)
 	}
 }
 

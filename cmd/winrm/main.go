@@ -53,7 +53,7 @@ const (
 )
 
 // version is overridable at build time via -ldflags "-X main.version=...".
-var version = "0.5.3"
+var version = "0.5.4"
 
 type options struct {
 	host, user, auth, realm, krbConfig, ccache, passwordFile string
@@ -826,7 +826,7 @@ func runClientShell(ctx context.Context, client *winrm.Client, o options, stdin 
 	case shellEvents:
 		return runClientEvents(ctx, client, o, stdout, interrupts)
 	case shellSCP:
-		return runClientSCP(ctx, client, o, stdout, stderr, interrupts)
+		return runClientSCP(ctx, client, o, stderr)
 	}
 	shell, err := client.CreateShellWithOptions(ctx, winrm.ShellOptions{
 		Env:              o.env,

@@ -217,11 +217,11 @@ func TestSafeJoinLocalAndJoinRemotePath(t *testing.T) {
 			t.Fatalf("safeJoinLocal(%q) should have failed", bad)
 		}
 	}
-	if got := joinRemotePath(`C:\Temp`, "a/b.txt"); got != `C:\Temp\a\b.txt` {
-		t.Fatalf("joinRemotePath windows = %q", got)
+	if got := JoinRemotePath(`C:\Temp`, "a/b.txt"); got != `C:\Temp\a\b.txt` {
+		t.Fatalf("JoinRemotePath windows = %q", got)
 	}
-	if got := joinRemotePath("/tmp/out", "a/b.txt"); got != "/tmp/out/a/b.txt" {
-		t.Fatalf("joinRemotePath posix = %q", got)
+	if got := JoinRemotePath("/tmp/out", "a/b.txt"); got != "/tmp/out/a/b.txt" {
+		t.Fatalf("JoinRemotePath posix = %q", got)
 	}
 
 	// Symlink escape checks.

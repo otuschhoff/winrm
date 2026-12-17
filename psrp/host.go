@@ -32,10 +32,12 @@ type HostPromptUI interface {
 }
 
 // StreamHostUI is a thread-safe HostUI and HostPromptUI implementation backed
-// by standard io.Reader / io.Writer streams. Callers that want masked terminal
-// input for ReadLineAsSecureString can set ReadSecureLine.
+// by standard io.Reader / io.Writer streams. Output writes (outMu) and input
+// reads/prompts (inMu) are locked independently so output never stalls behind
+// blocking stdin reads and concurrent prompts do not interleave input.
 type StreamHostUI struct {
-	mu             sync.Mutex
+	outMu          sync.Mutex
+	inMu           sync.Mutex
 	reader         *bufio.Reader
 	stdout         io.Writer
 	stderr         io.Writer
@@ -64,15 +66,15 @@ func NewStreamHostUI(stdin io.Reader, stdout, stderr io.Writer) *StreamHostUI {
 
 // WriteLine writes text followed by a newline to stdout.
 func (h *StreamHostUI) WriteLine(text string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
+	h.outMu.Lock()
+	defer h.outMu.Unlock()
 	_, _ = fmt.Fprintln(h.stdout, text)
 }
 
 // WriteErrorLine writes text followed by a newline to stderr.
 func (h *StreamHostUI) WriteErrorLine(text string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
+	h.outMu.Lock()
+	defer h.outMu.Unlock()
 	_, _ = fmt.Fprintln(h.stderr, text)
 }
 
@@ -81,8 +83,15 @@ func (h *StreamHostUI) ReadLine(ctx context.Context) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
+	h.inMu.Lock()
+	defer h.inMu.Unlock()
+	return h.readLineLocked(ctx)
+}
+
+func (h *StreamHostUI) readLineLocked(ctx context.Context) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if h.reader == nil {
 		return "", io.EOF
 	}
@@ -113,7 +122,13 @@ func (h *StreamHostUI) PromptForChoice(
 	choices []string,
 	defaultChoice int,
 ) (int, error) {
-	h.mu.Lock()
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	h.inMu.Lock()
+	defer h.inMu.Unlock()
+
+	h.outMu.Lock()
 	if caption != "" {
 		_, _ = fmt.Fprintln(h.stderr, caption)
 	}
@@ -128,9 +143,9 @@ func (h *StreamHostUI) PromptForChoice(
 		_, _ = fmt.Fprintf(h.stderr, "  [%d]%s %s\n", i, marker, ch)
 	}
 	_, _ = fmt.Fprintf(h.stderr, "Choice [%d]: ", defaultChoice)
-	h.mu.Unlock()
+	h.outMu.Unlock()
 
-	line, err := h.ReadLine(ctx)
+	line, err := h.readLineLocked(ctx)
 	if err != nil {
 		return 0, err
 	}
