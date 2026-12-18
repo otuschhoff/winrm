@@ -226,6 +226,36 @@ func TestDecodeTypedRecords(t *testing.T) {
 	}
 }
 
+func TestDecodeCLIXMLWrappedPrimitiveObject(t *testing.T) {
+	// Matches Get-Content output: <Obj> wrapping a primitive <S> with NoteProperties in <MS>.
+	raw := `<Obj RefId="0"><S>[Administrator]</S><MS><S N="PSChildName">users.ini</S><I64 N="ReadCount">1</I64></MS></Obj>`
+	val, err := DecodeCLIXML([]byte(raw))
+	if err != nil {
+		t.Fatalf("DecodeCLIXML: %v", err)
+	}
+	obj, ok := val.(*PSObject)
+	if !ok || obj == nil {
+		t.Fatalf("expected *PSObject, got %T", val)
+	}
+	if obj.Value != "[Administrator]" {
+		t.Fatalf("obj.Value = %#v, want %q", obj.Value, "[Administrator]")
+	}
+	if got := obj.StringProperty("PSChildName"); got != "users.ini" {
+		t.Fatalf("PSChildName = %q, want users.ini", got)
+	}
+
+	// Empty line from Get-Content must preserve non-nil empty string "".
+	emptyRaw := `<Obj RefId="1"><S></S><MS><I64 N="ReadCount">2</I64></MS></Obj>`
+	emptyVal, err := DecodeCLIXML([]byte(emptyRaw))
+	if err != nil {
+		t.Fatalf("DecodeCLIXML empty line: %v", err)
+	}
+	emptyObj, ok := emptyVal.(*PSObject)
+	if !ok || emptyObj == nil || emptyObj.Value != "" {
+		t.Fatalf("emptyObj.Value = %#v, want empty string", emptyObj)
+	}
+}
+
 func FuzzDecodeCLIXML(f *testing.F) {
 	f.Add([]byte(`<S>hello_x000D__x000A_</S>`))
 	f.Add([]byte(`<Obj RefId="0"><MS><I32 N="A">1</I32><Ref N="Self" RefId="0"/></MS></Obj>`))

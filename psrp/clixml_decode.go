@@ -281,6 +281,13 @@ func (d *clixmlDecoder) decodeObjectChild(obj *PSObject, start xml.StartElement,
 		}
 		obj.Dictionary = dict
 		return nil
+	case "S", "B", "By", "I16", "I32", "I64", "U16", "U32", "U64", "Db", "Sg", "DT", "G", "BA", "Version", "SS":
+		val, err := d.decodePrimitiveElement(start)
+		if err != nil {
+			return err
+		}
+		obj.Value = val
+		return nil
 	default:
 		return d.skipElement()
 	}

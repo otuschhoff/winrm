@@ -498,3 +498,27 @@ func TestPSRPPipedStdinHonorsContextCancel(t *testing.T) {
 		t.Fatalf("expected interrupt/context canceled, got code=%d err=%v", code, err)
 	}
 }
+
+func TestFormatPSRPValueWrappedPrimitive(t *testing.T) {
+	lineObj := &psrp.PSObject{
+		Value:    "[Administrator]",
+		Extended: map[string]any{"PSChildName": "users.ini", "ReadCount": int64(1)},
+	}
+	if got := formatPSRPValue(lineObj); got != "[Administrator]" {
+		t.Fatalf("formatPSRPValue(wrapped string) = %q, want %q", got, "[Administrator]")
+	}
+	emptyLineObj := &psrp.PSObject{
+		Value:    "",
+		Extended: map[string]any{"PSChildName": "users.ini", "ReadCount": int64(2)},
+	}
+	if got := formatPSRPValue(emptyLineObj); got != "" {
+		t.Fatalf("formatPSRPValue(wrapped empty string) = %q, want empty string", got)
+	}
+	enumObj := &psrp.PSObject{
+		ToString: "Running",
+		Value:    int32(4),
+	}
+	if got := formatPSRPValue(enumObj); got != "Running" {
+		t.Fatalf("formatPSRPValue(enum with ToString) = %q, want Running", got)
+	}
+}

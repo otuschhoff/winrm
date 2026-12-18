@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.9] - 2026-12-18
+
+### Fixed
+
+- **PSRP CLIXML wrapped primitives & `--raw` output (`psrp`, `cmd/winrm`):**
+  - Decoded direct primitive child elements (`<S>`, `<B>`, `<I32>`, `<I64>`, `<DT>`, `<G>`, etc.) inside CLIXML `<Obj>` wrappers into `PSObject.Value` instead of skipping them (`psrp/clixml_decode.go`).
+  - Updated `formatPSRPValue` to print `PSObject.Value` when `ToString` is empty (e.g. `Get-Content` lines carrying `PSPath`/`ReadCount` NoteProperties under `--shell psrp --raw`), preserving empty lines instead of printing `map[PSChildName:...]` (`cmd/winrm/psrp.go`).
+
 ## [0.5.8] - 2026-12-18
 
 ### Changed
@@ -305,6 +313,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Initial publication of `github.com/otuschhoff/winrm` with pure-Go Kerberos/SPNEGO transport and diagnostics.
 
+[0.5.9]: https://github.com/otuschhoff/winrm/compare/v0.5.8...v0.5.9
 [0.5.8]: https://github.com/otuschhoff/winrm/compare/v0.5.7...v0.5.8
 [0.5.7]: https://github.com/otuschhoff/winrm/compare/v0.5.6...v0.5.7
 [0.5.6]: https://github.com/otuschhoff/winrm/compare/v0.5.5...v0.5.6

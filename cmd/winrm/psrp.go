@@ -447,6 +447,9 @@ func formatPSRPValue(val any) string {
 		if v.ToString != "" {
 			return v.ToString
 		}
+		if v.Value != nil {
+			return formatPSRPValue(v.Value)
+		}
 		return fmt.Sprintf("%v", v.Extended)
 	default:
 		return fmt.Sprintf("%v", v)
