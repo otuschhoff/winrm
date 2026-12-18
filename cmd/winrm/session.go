@@ -83,7 +83,12 @@ func isExpectedClosedStdinRead(err error) bool {
 		(errors.Is(err, os.ErrClosed) || errors.Is(err, io.ErrClosedPipe))
 }
 
+func isExpectedCanceledOutputRead(ctx context.Context, err error) bool {
+	return ctx.Err() != nil && (errors.Is(err, io.ErrClosedPipe) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded))
+}
+
 func startSessionOutputCopiers(
+	ctx context.Context,
 	remoteOutput, remoteError io.Reader,
 	stdout, stderr io.Writer,
 	closeCommand func() error,
@@ -97,10 +102,14 @@ func startSessionOutputCopiers(
 		go func() {
 			_, err := io.Copy(output.dst, output.src)
 			if err != nil {
-				err = errors.Join(
-					withOperation("copy remote "+output.name, "Could not stream remote "+output.name+". Check the local output destination and connection; see Details.", err),
-					withOperation("stop remote command", "Could not terminate the remote process. It may still be running; ask an administrator to check.", closeCommand()),
-				)
+				if isExpectedCanceledOutputRead(ctx, err) {
+					err = nil
+				} else {
+					err = errors.Join(
+						withOperation("copy remote "+output.name, "Could not stream remote "+output.name+". Check the local output destination and connection; see Details.", err),
+						withOperation("stop remote command", "Could not terminate the remote process. It may still be running; ask an administrator to check.", closeCommand()),
+					)
+				}
 			}
 			outputDone <- err
 		}()
@@ -136,7 +145,7 @@ func stream(ctx context.Context, remoteInput io.WriteCloser, remoteOutput, remot
 		}
 	}()
 	inputDone := startSessionInputPump(remoteInput, stdin, &closingInput, closeCommand)
-	outputDone := startSessionOutputCopiers(remoteOutput, remoteError, stdout, stderr, closeCommand)
+	outputDone := startSessionOutputCopiers(ctx, remoteOutput, remoteError, stdout, stderr, closeCommand)
 	wait()
 	closeInput()
 	close(sessionDone)

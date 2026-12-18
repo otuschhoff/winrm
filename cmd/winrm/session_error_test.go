@@ -76,3 +76,30 @@ func TestCompletionDoesNotHideInputWriteFailure(t *testing.T) {
 		t.Fatalf("completion hid the input failure: %v", err)
 	}
 }
+
+func TestCanceledSessionSuppressesClosedPipeOutputErrors(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	outR, outW := io.Pipe()
+	errR, errW := io.Pipe()
+	defer outW.Close()
+	defer errW.Close()
+
+	_, err := stream(ctx, eofFailureWriter{io.Discard, make(chan struct{}), nil},
+		outR, errR,
+		func() {
+			cancel()
+			_ = outR.CloseWithError(context.Canceled)
+			_ = errR.CloseWithError(context.Canceled)
+		},
+		func() error { return nil },
+		func() int { return 0 },
+		func() error { return context.Canceled },
+		io.NopCloser(strings.NewReader("")), io.Discard, io.Discard)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	formatted := formatCLIError(err)
+	if strings.Contains(formatted, "copy remote stdout") || strings.Contains(formatted, "copy remote stderr") || strings.Contains(formatted, "closed pipe") {
+		t.Fatalf("unexpected closed-pipe noise on cancellation: %s", formatted)
+	}
+}

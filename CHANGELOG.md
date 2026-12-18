@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.8] - 2026-12-18
+
+### Changed
+
+- **PSRP defragmenter limits & configurability (`psrp`):**
+  - Raised `psrp.DefaultMaxMessageBytes` from 16 MiB to 64 MiB (exceeding Windows WinRM's default 50 MiB `MaxReceivedDataSizePerCommandMB`) and `psrp.DefaultMaxFragments` from 4096 to 8192 (`psrp/fragment.go`).
+  - Added optional `MaxMessageBytes` to `psrp.PoolOptions` and wired it through `OpenRunspacePool`, `ReconnectRunspacePool`, and `ConnectRunspacePool` (`psrp/runspace.go`, `psrp/disconnect.go`).
+  - Included accumulated byte and fragment counts in defragmenter max-size error messages (`psrp/fragment.go`).
+
+### Fixed
+
+- **PSRP `--command` TTY stdin hang & `SIGTERM` cancellation (`cmd/winrm`):**
+  - Stopped one-shot `--shell psrp --command` invocations from blocking on an interactive TTY `stdin` when `-n`/`--redirect-null` is omitted (`isTerminalInput` in `cmd/winrm/interrupt.go`, `executePSRPPipeline` in `cmd/winrm/psrp.go`).
+  - Made `sendPipedStdinToPipeline` context-aware so `SIGTERM`/`SIGINT` immediately unblocks piped stdin reads, stops the remote pipeline best-effort, and bounds `finalizePSRPPool` cleanup to 5 seconds when canceled (`cmd/winrm/psrp.go`).
+- **PowerShell cancellation output noise (`cmd/winrm/session.go`):**
+  - Suppressed expected `copy remote stdout/stderr: io: read/write on closed pipe` errors when the session context is already canceled (`isExpectedCanceledOutputRead`).
+
 ## [0.5.7] - 2026-12-17
 
 ### Fixed
@@ -288,6 +305,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Initial publication of `github.com/otuschhoff/winrm` with pure-Go Kerberos/SPNEGO transport and diagnostics.
 
+[0.5.8]: https://github.com/otuschhoff/winrm/compare/v0.5.7...v0.5.8
 [0.5.7]: https://github.com/otuschhoff/winrm/compare/v0.5.6...v0.5.7
 [0.5.6]: https://github.com/otuschhoff/winrm/compare/v0.5.5...v0.5.6
 [0.5.5]: https://github.com/otuschhoff/winrm/compare/v0.5.4...v0.5.5

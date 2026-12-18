@@ -105,9 +105,13 @@ func forwardInterrupt(ctx context.Context, interrupt func(context.Context) error
 	}
 }
 
-func interactiveInput(o options, stdin io.ReadCloser) bool {
+func isTerminalInput(stdin io.Reader) bool {
 	file, ok := stdin.(*os.File)
-	return o.command == "" && ok && term.IsTerminal(int(file.Fd()))
+	return ok && term.IsTerminal(int(file.Fd()))
+}
+
+func interactiveInput(o options, stdin io.ReadCloser) bool {
+	return o.command == "" && isTerminalInput(stdin)
 }
 
 func terminalStreamInput(stdin io.Reader) io.ReadCloser {

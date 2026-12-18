@@ -120,9 +120,17 @@ func acquirePSRPPool(ctx context.Context, wsClient *wsman.Client, o options, opt
 	return pool, nil
 }
 
+const psrpCleanupTimeout = 5 * time.Second
+
 func finalizePSRPPool(ctx context.Context, pool *psrp.RunspacePool, o options, stderr io.Writer) error {
+	cleanupCtx := context.WithoutCancel(ctx)
+	if ctx.Err() != nil {
+		var cancel context.CancelFunc
+		cleanupCtx, cancel = context.WithTimeout(cleanupCtx, psrpCleanupTimeout)
+		defer cancel()
+	}
 	if o.psrpDisconnect {
-		err := pool.Disconnect(context.WithoutCancel(ctx), o.psrpDisconnectIdle)
+		err := pool.Disconnect(cleanupCtx, o.psrpDisconnectIdle)
 		if err != nil {
 			return withOperation("disconnect PSRP runspace pool", "Could not disconnect the remote PSRP RunspacePool.", err)
 		}
@@ -131,7 +139,7 @@ func finalizePSRPPool(ctx context.Context, pool *psrp.RunspacePool, o options, s
 		}
 		return nil
 	}
-	return withOperation("close PSRP runspace pool", "Could not close the remote PSRP RunspacePool.", pool.Close(context.WithoutCancel(ctx)))
+	return withOperation("close PSRP runspace pool", "Could not close the remote PSRP RunspacePool.", pool.Close(cleanupCtx))
 }
 
 func runPSRPSession(
@@ -146,7 +154,7 @@ func runPSRPSession(
 		return runPSRPListCommands(ctx, pool, o.command, stdout)
 	}
 	if o.command != "" {
-		return runPSRPPipeline(ctx, pool, o, o.command, stdin, stdout, stderr, nil)
+		return runPSRPPipeline(ctx, pool, o, o.command, stdin, stdout, stderr, interrupts)
 	}
 	return runPSRPInteractive(ctx, pool, o, stdin, stdout, stderr, interrupts)
 }
@@ -269,8 +277,13 @@ func executePSRPPipeline(ctx context.Context, pl *psrp.Pipeline, o options, stdi
 	if err := pl.Start(ctx); err != nil {
 		return nil, fmt.Errorf("start PSRP pipeline: %w", err)
 	}
-	if stdin != nil && !o.redirectNull && !interactiveInput(o, stdin) {
+	if stdin != nil && !o.redirectNull && !isTerminalInput(stdin) {
 		if err := sendPipedStdinToPipeline(ctx, pl, stdin); err != nil {
+			if ctx.Err() != nil {
+				stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), psrpCleanupTimeout)
+				_ = pl.Stop(stopCtx)
+				cancel()
+			}
 			return nil, err
 		}
 	}
@@ -285,16 +298,43 @@ func executePSRPPipeline(ctx context.Context, pl *psrp.Pipeline, o options, stdi
 }
 
 func sendPipedStdinToPipeline(ctx context.Context, pl *psrp.Pipeline, stdin io.Reader) error {
-	scanner := bufio.NewScanner(stdin)
-	for scanner.Scan() {
-		if err := pl.SendInput(ctx, scanner.Text()); err != nil {
-			return fmt.Errorf("send PSRP pipeline input: %w", err)
+	type scanItem struct {
+		line string
+		err  error
+		eof  bool
+	}
+	ch := make(chan scanItem, 1)
+	go func() {
+		scanner := bufio.NewScanner(stdin)
+		for scanner.Scan() {
+			select {
+			case ch <- scanItem{line: scanner.Text()}:
+			case <-ctx.Done():
+				return
+			}
+		}
+		select {
+		case ch <- scanItem{err: scanner.Err(), eof: true}:
+		case <-ctx.Done():
+		}
+	}()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case item := <-ch:
+			if item.eof {
+				if item.err != nil {
+					return fmt.Errorf("read piped stdin: %w", item.err)
+				}
+				return nil
+			}
+			if err := pl.SendInput(ctx, item.line); err != nil {
+				return fmt.Errorf("send PSRP pipeline input: %w", err)
+			}
 		}
 	}
-	if err := scanner.Err(); err != nil {
-		return fmt.Errorf("read piped stdin: %w", err)
-	}
-	return nil
 }
 
 func formatPSRPPrompt(o options) string {

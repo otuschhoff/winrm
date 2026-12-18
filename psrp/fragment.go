@@ -16,8 +16,8 @@ const (
 	FragmentFlagEnd   uint8 = 0x02
 
 	DefaultMaxFragmentSize  = 32 * 1024
-	DefaultMaxMessageBytes  = 16 << 20 // 16 MiB
-	DefaultMaxFragments     = 4096
+	DefaultMaxMessageBytes  = 64 << 20 // 64 MiB (exceeds WinRM default 50 MiB MaxReceivedDataSizePerCommandMB)
+	DefaultMaxFragments     = 8192
 	DefaultMaxPendingObject = 64
 )
 
@@ -264,8 +264,10 @@ func (d *Defragmenter) continuePendingLocked(frag Fragment, isEnd bool) ([]byte,
 		return nil, false, fmt.Errorf("PSRP object %d exceeds max fragment count %d", frag.ObjectID, d.maxFragments)
 	}
 	if len(entry.buf)+len(frag.Blob) > d.maxMessageBytes {
+		total := len(entry.buf) + len(frag.Blob)
+		count := entry.fragmentCount
 		delete(d.pending, frag.ObjectID)
-		return nil, false, fmt.Errorf("PSRP object %d exceeds max message size %d", frag.ObjectID, d.maxMessageBytes)
+		return nil, false, fmt.Errorf("PSRP object %d (%d bytes across %d fragments) exceeds max message size %d", frag.ObjectID, total, count, d.maxMessageBytes)
 	}
 	entry.buf = append(entry.buf, frag.Blob...)
 	entry.nextFragmentID++

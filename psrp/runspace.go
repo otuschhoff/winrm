@@ -36,6 +36,7 @@ type PoolOptions struct {
 	ResourceURI       string // optional explicit ResourceURI override
 	MinRunspaces      int    // default 1
 	MaxRunspaces      int    // default 1
+	MaxMessageBytes   int    // optional per-message defragmenter cap (default DefaultMaxMessageBytes)
 	Host              HostUI // optional interactive callbacks
 }
 
@@ -90,7 +91,7 @@ func OpenRunspacePool(ctx context.Context, client *wsman.Client, opts PoolOption
 		id:         poolID,
 		shell:      shell,
 		fragmenter: frag,
-		defrag:     NewDefragmenter(DefaultMaxMessageBytes),
+		defrag:     NewDefragmenter(opts.MaxMessageBytes),
 		host:       opts.Host,
 		state:      RunspacePoolOpening,
 	}

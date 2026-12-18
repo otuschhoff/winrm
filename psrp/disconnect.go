@@ -209,7 +209,7 @@ func ReconnectRunspacePool(ctx context.Context, client *wsman.Client, shellID st
 			shellID:     shellID,
 		},
 		fragmenter: NewFragmenter(maxFragmentBlobSize(client)),
-		defrag:     NewDefragmenter(DefaultMaxMessageBytes),
+		defrag:     NewDefragmenter(opts.MaxMessageBytes),
 		host:       opts.Host,
 		state:      RunspacePoolOpened,
 	}
@@ -257,7 +257,7 @@ func ConnectRunspacePool(ctx context.Context, client *wsman.Client, shellID stri
 			shellID:     shellID,
 		},
 		fragmenter: frag,
-		defrag:     NewDefragmenter(DefaultMaxMessageBytes),
+		defrag:     NewDefragmenter(opts.MaxMessageBytes),
 		host:       opts.Host,
 		state:      RunspacePoolConnecting,
 	}

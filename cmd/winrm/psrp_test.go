@@ -471,3 +471,30 @@ func TestPSRPFormattingPipedStdinMetadataAndHostUI(t *testing.T) {
 		t.Fatalf("-list-commands stdout = %q", stdout.String())
 	}
 }
+
+func TestPSRPPipedStdinHonorsContextCancel(t *testing.T) {
+	fake := newFakeCLIPSServer()
+	srv := httptest.NewServer(http.HandlerFunc(fake.handler))
+	defer srv.Close()
+	client := newFakeCLIClient(t, srv)
+
+	pr, pw := io.Pipe()
+	defer pw.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(80*time.Millisecond, cancel)
+
+	var stdout, stderr bytes.Buffer
+	start := time.Now()
+	code, err := runClientShell(ctx, client, options{
+		host:    "win.example",
+		shell:   shellPSRP,
+		command: "hostname",
+	}, pr, &stdout, &stderr, nil)
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("canceled PSRP pipeline took too long to unblock from stdin: %v", elapsed)
+	}
+	if code != exitCodeInterrupt || !strings.Contains(fmt.Sprint(err), "context canceled") {
+		t.Fatalf("expected interrupt/context canceled, got code=%d err=%v", code, err)
+	}
+}
