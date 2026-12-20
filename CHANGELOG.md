@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.13] - 2026-12-20
+
+### Changed
+
+- **Static analysis cleanup (`staticcheck` clean):**
+  - Removed redundant `for { ... }` singleflight loops (`SA4004`) in `(*controlMasterServer).getOrOpenPSRPPool` (`cmd/winrm/control.go`) and `(*wsman.Client).Identify` (`wsman/client.go`).
+  - Documented the MS-PSRP §3.1.5.2 CryptoAPI RSA PKCS #1 v1.5 requirement with `//lint:ignore SA1019` (`psrp/crypto.go`, `psrp/crypto_metadata_test.go`).
+
 ## [0.5.12] - 2026-12-20
 
 ### Changed
@@ -344,6 +352,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Initial publication of `github.com/otuschhoff/winrm` with pure-Go Kerberos/SPNEGO transport and diagnostics.
 
+[0.5.13]: https://github.com/otuschhoff/winrm/compare/v0.5.12...v0.5.13
 [0.5.12]: https://github.com/otuschhoff/winrm/compare/v0.5.11...v0.5.12
 [0.5.11]: https://github.com/otuschhoff/winrm/compare/v0.5.10...v0.5.11
 [0.5.10]: https://github.com/otuschhoff/winrm/compare/v0.5.9...v0.5.10

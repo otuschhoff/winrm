@@ -139,7 +139,8 @@ func encryptReceivedPublicKey(t *testing.T, msgs []*Message, sessionKey []byte) 
 			t.Errorf("ParseRSAPublicKeyBlob: %v", err)
 			return "", false
 		}
-		cipherBE, err := rsa.EncryptPKCS1v15(rand.Reader, pub, sessionKey)
+		//lint:ignore SA1019 MS-PSRP §3.1.5.2 mandates CryptoAPI RSA PKCS#1 v1.5 for ENCRYPTED_SESSION_KEY test fixture.
+		cipherBE, err := rsa.EncryptPKCS1v15(rand.Reader, pub, sessionKey) //nolint:staticcheck // MS-PSRP §3.1.5.2 wire-protocol test fixture.
 		if err != nil {
 			t.Errorf("EncryptPKCS1v15: %v", err)
 			return "", false

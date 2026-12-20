@@ -345,52 +345,50 @@ func (s *controlMasterServer) getOrOpenPSRPPool(ctx context.Context, cfgName str
 	if key == "" {
 		key = psrp.DefaultConfiguration
 	}
-	for {
-		s.mu.Lock()
-		if existing, ok := s.psrpPools[key]; ok {
-			if existing.pool.State() == psrp.RunspacePoolOpened {
-				s.mu.Unlock()
-				return existing, nil
-			}
-			delete(s.psrpPools, key)
-		}
-		if call, inFlight := s.psrpOpening[key]; inFlight {
+	s.mu.Lock()
+	if existing, ok := s.psrpPools[key]; ok {
+		if existing.pool.State() == psrp.RunspacePoolOpened {
 			s.mu.Unlock()
-			select {
-			case <-call.done:
-				if call.err != nil {
-					return nil, call.err
-				}
-				return call.entry, nil
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			}
+			return existing, nil
 		}
-		call := &psrpPoolOpenCall{done: make(chan struct{})}
-		if s.psrpOpening == nil {
-			s.psrpOpening = make(map[string]*psrpPoolOpenCall)
-		}
-		s.psrpOpening[key] = call
-		s.mu.Unlock()
-
-		pool, err := psrp.OpenRunspacePool(ctx, wsman.NewClient(s.client), psrp.PoolOptions{
-			ConfigurationName: key,
-		})
-		if err != nil {
-			call.err = fmt.Errorf("open pooled PSRP runspace pool %q: %w", key, err)
-		} else {
-			call.entry = &pooledPSRP{pool: pool}
-		}
-
-		s.mu.Lock()
-		delete(s.psrpOpening, key)
-		if call.err == nil {
-			s.psrpPools[key] = call.entry
-		}
-		close(call.done)
-		s.mu.Unlock()
-		return call.entry, call.err
+		delete(s.psrpPools, key)
 	}
+	if call, inFlight := s.psrpOpening[key]; inFlight {
+		s.mu.Unlock()
+		select {
+		case <-call.done:
+			if call.err != nil {
+				return nil, call.err
+			}
+			return call.entry, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	call := &psrpPoolOpenCall{done: make(chan struct{})}
+	if s.psrpOpening == nil {
+		s.psrpOpening = make(map[string]*psrpPoolOpenCall)
+	}
+	s.psrpOpening[key] = call
+	s.mu.Unlock()
+
+	pool, err := psrp.OpenRunspacePool(ctx, wsman.NewClient(s.client), psrp.PoolOptions{
+		ConfigurationName: key,
+	})
+	if err != nil {
+		call.err = fmt.Errorf("open pooled PSRP runspace pool %q: %w", key, err)
+	} else {
+		call.entry = &pooledPSRP{pool: pool}
+	}
+
+	s.mu.Lock()
+	delete(s.psrpOpening, key)
+	if call.err == nil {
+		s.psrpPools[key] = call.entry
+	}
+	close(call.done)
+	s.mu.Unlock()
+	return call.entry, call.err
 }
 
 func (s *controlMasterServer) evictPSRPPool(cfgName string, target *pooledPSRP) {

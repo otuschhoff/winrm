@@ -94,49 +94,47 @@ func (c *Client) Identify(ctx context.Context) (*Identity, error) {
 	if c == nil || c.base == nil {
 		return nil, errors.New("wsman client is not initialized")
 	}
-	for {
-		c.idMu.Lock()
-		if c.cachedID != nil {
-			cp := *c.cachedID
-			c.idMu.Unlock()
-			return &cp, nil
-		}
-		if call := c.idInFlight; call != nil {
-			c.idMu.Unlock()
-			select {
-			case <-call.done:
-				if call.err != nil {
-					return nil, call.err
-				}
-				cp := *call.id
-				return &cp, nil
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			}
-		}
-		call := &identifyCall{done: make(chan struct{})}
-		c.idInFlight = call
+	c.idMu.Lock()
+	if c.cachedID != nil {
+		cp := *c.cachedID
 		c.idMu.Unlock()
-
-		id, err := c.fetchIdentify(ctx)
-		call.id = id
-		call.err = err
-
-		c.idMu.Lock()
-		if err == nil && id != nil {
-			cp := *id
-			c.cachedID = &cp
-		}
-		c.idInFlight = nil
-		close(call.done)
-		c.idMu.Unlock()
-
-		if err != nil {
-			return nil, err
-		}
-		cp := *id
 		return &cp, nil
 	}
+	if call := c.idInFlight; call != nil {
+		c.idMu.Unlock()
+		select {
+		case <-call.done:
+			if call.err != nil {
+				return nil, call.err
+			}
+			cp := *call.id
+			return &cp, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	call := &identifyCall{done: make(chan struct{})}
+	c.idInFlight = call
+	c.idMu.Unlock()
+
+	id, err := c.fetchIdentify(ctx)
+	call.id = id
+	call.err = err
+
+	c.idMu.Lock()
+	if err == nil && id != nil {
+		cp := *id
+		c.cachedID = &cp
+	}
+	c.idInFlight = nil
+	close(call.done)
+	c.idMu.Unlock()
+
+	if err != nil {
+		return nil, err
+	}
+	cp := *id
+	return &cp, nil
 }
 
 func (c *Client) fetchIdentify(ctx context.Context) (*Identity, error) {

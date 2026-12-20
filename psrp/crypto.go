@@ -193,6 +193,7 @@ func (p *RunspacePool) applyEncryptedSessionKey(data []byte) error {
 	// Windows CryptoAPI CryptEncrypt outputs PKCS#1 v1.5 ciphertext in little-endian order.
 	cipherBE := reverseBytes(encBytes)
 	defer clear(cipherBE)
+	//lint:ignore SA1019 MS-PSRP §3.1.5.2 mandates CryptoAPI RSA PKCS#1 v1.5 for ENCRYPTED_SESSION_KEY.
 	plainKey, err := rsa.DecryptPKCS1v15(rand.Reader, priv, cipherBE) //nolint:staticcheck // MS-PSRP §3.1.5.2 mandates CryptoAPI RSA PKCS#1 v1.5 for ENCRYPTED_SESSION_KEY.
 	if err != nil {
 		return fmt.Errorf("decrypt PSRP session key: %w", err)
