@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/otuschhoff/adbind/ad v0.65.4
-	github.com/otuschhoff/gokrb5/v9 v9.7.0
+	github.com/otuschhoff/gokrb5/v9 v9.7.14
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.1.0
 	golang.org/x/term v0.49.0

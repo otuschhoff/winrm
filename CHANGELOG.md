@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.12] - 2026-12-20
+
+### Changed
+
+- **Zero-reallocation PSRP defragmenter, piped-stdin limits & nil safety:**
+  - Switched `psrp.Defragmenter` pending-object reassembly to accumulate chunks in `[][]byte` and perform a single exact-size allocation on the final fragment, eliminating repeated slice growth on multi-MiB messages (`psrp/fragment.go`).
+  - Added nil-receiver and safe `, ok` pool type-assertion guards to `(*soap.Element).String()` (`soap/dom.go`).
+  - Raised piped-stdin `bufio.Scanner` max line length to 4 MiB via `newPipedScanner` and removed dead `isTTY` helper functions `psrpInteractiveReader` and `readNextPSRPLine` (`cmd/winrm/psrp.go`, `cmd/winrm/interrupt.go`).
+  - Replaced wire-format header and DMTF byte-offset literals with named constants (`psrp/fragment.go`, `psrp/message.go`, `cimxml/datetime.go`).
+  - Upgraded `github.com/otuschhoff/gokrb5/v9` from `v9.7.0` to `v9.7.14` and added `TestKerberosSessionUnauthenticated401ConnectionClose` (`go.mod`, `go.sum`, `kerberos_session_test.go`).
+
 ## [0.5.11] - 2026-12-20
 
 ### Changed
@@ -333,6 +344,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Initial publication of `github.com/otuschhoff/winrm` with pure-Go Kerberos/SPNEGO transport and diagnostics.
 
+[0.5.12]: https://github.com/otuschhoff/winrm/compare/v0.5.11...v0.5.12
 [0.5.11]: https://github.com/otuschhoff/winrm/compare/v0.5.10...v0.5.11
 [0.5.10]: https://github.com/otuschhoff/winrm/compare/v0.5.9...v0.5.10
 [0.5.9]: https://github.com/otuschhoff/winrm/compare/v0.5.8...v0.5.9

@@ -522,3 +522,17 @@ func TestFormatPSRPValueWrappedPrimitive(t *testing.T) {
 		t.Fatalf("formatPSRPValue(enum with ToString) = %q, want Running", got)
 	}
 }
+
+func TestNewPipedScannerHandlesLargeLines(t *testing.T) {
+	largeLine := strings.Repeat("x", 128<<10) // 128 KiB > default 64 KiB bufio.Scanner cap
+	s := newPipedScanner(strings.NewReader(largeLine + "\n"))
+	if !s.Scan() {
+		t.Fatalf("expected scan to succeed on 128 KiB line, err=%v", s.Err())
+	}
+	if got := s.Text(); len(got) != len(largeLine) {
+		t.Fatalf("scanned length = %d, want %d", len(got), len(largeLine))
+	}
+	if err := s.Err(); err != nil {
+		t.Fatalf("unexpected scanner error: %v", err)
+	}
+}

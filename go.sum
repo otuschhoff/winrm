@@ -5,8 +5,8 @@ github.com/inconshreveable/mousetrap v1.1.0 h1:wN+x4NVGpMsO7ErUn/mUI3vEoE6Jt13X2
 github.com/inconshreveable/mousetrap v1.1.0/go.mod h1:vpF70FUmC8bwa3OWnCshd2FqLfsEA9PFc4w1p2J65bw=
 github.com/otuschhoff/adbind/ad v0.65.4 h1:yKi7iDb0sMis0DttXwR3iWsIEEk5RReLjueBQHseQys=
 github.com/otuschhoff/adbind/ad v0.65.4/go.mod h1:2D898hb3N5qsM45zA8u58XNgeWWojIAkrsO+VdhGUA0=
-github.com/otuschhoff/gokrb5/v9 v9.7.0 h1:6ikLvXoUXjb9eVcfTLpmfg00i4duWiQhTQ0uwbX7MxM=
-github.com/otuschhoff/gokrb5/v9 v9.7.0/go.mod h1:qSIB7rYimBYlMe4rZK/w4nwvH9VzvL+3ynlHlZnJDHA=
+github.com/otuschhoff/gokrb5/v9 v9.7.14 h1:1idYvd8dymtxF9oQwoAj91hvxSIESWWf274O6Uyel4E=
+github.com/otuschhoff/gokrb5/v9 v9.7.14/go.mod h1:qSIB7rYimBYlMe4rZK/w4nwvH9VzvL+3ynlHlZnJDHA=
 github.com/russross/blackfriday/v2 v2.1.0/go.mod h1:+Rmxgy9KzJVeS9/2gXHxylqXiyQDYRxCVz55jmeOWTM=
 github.com/spf13/cobra v1.10.2 h1:DMTTonx5m65Ic0GOoRY2c16WCbHxOOw6xxezuLaBpcU=
 github.com/spf13/cobra v1.10.2/go.mod h1:7C1pvHqHw5A4vrJfjNwvOdzYu0Gml16OCs2GRiTUUS4=

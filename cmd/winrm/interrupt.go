@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -205,19 +204,17 @@ func runInteractiveREPL(
 	sessionCtx, sessionCancel := context.WithCancel(ctx)
 	defer sessionCancel()
 
-	isTTY := interactiveInput(cfg.opts, stdin)
-	if isTTY {
+	if interactiveInput(cfg.opts, stdin) {
 		if f, ok := stdin.(*os.File); ok {
 			return runInteractiveREPLTTY(sessionCtx, f, stdout, stderr, cfg)
 		}
 	}
 
-	reader := psrpInteractiveReader(cfg.opts, stdin, isTTY, stderr, sessionCancel)
-	scanner := bufio.NewScanner(reader)
+	scanner := newPipedScanner(stdin)
 	lastCode := 0
-	for {
-		line, ok := readNextPSRPLine(scanner, stdout, cfg.prompt(), isTTY)
-		if !ok || sessionCtx.Err() != nil || cfg.isExit(line) {
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if sessionCtx.Err() != nil || cfg.isExit(line) {
 			break
 		}
 		if line == "" {

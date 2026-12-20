@@ -150,7 +150,14 @@ func (e *Element) SetRawContent(rawXML string) {
 
 // String serializes the element subtree to compact XML.
 func (e *Element) String() string {
-	b := soapBuilderPool.Get().(*strings.Builder)
+	if e == nil {
+		return ""
+	}
+	b, ok := soapBuilderPool.Get().(*strings.Builder)
+	if !ok || b == nil {
+		b = new(strings.Builder)
+		b.Grow(soapBuilderInitCap)
+	}
 	b.Reset()
 	e.writeTo(b, false, 0)
 	out := b.String()

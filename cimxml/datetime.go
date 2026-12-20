@@ -12,7 +12,10 @@ import (
 const (
 	dmtfTimestampLen = 25
 	hoursPerDay      = 24
-	secondsPerMinute = 60
+	secondsPerMinute    = 60
+	dmtfDotOffset       = 14
+	dmtfSignOffset      = 21
+	nanosPerMicrosecond = 1000
 )
 
 // ParseCIMDateTime parses a CIM_DateTime value in either ISO 8601 format
@@ -23,7 +26,7 @@ func ParseCIMDateTime(raw string) (time.Time, error) {
 	if s == "" {
 		return time.Time{}, errors.New("empty CIM datetime")
 	}
-	if len(s) == dmtfTimestampLen && s[14] == '.' && (s[21] == '+' || s[21] == '-') {
+	if len(s) == dmtfTimestampLen && s[dmtfDotOffset] == '.' && (s[dmtfSignOffset] == '+' || s[dmtfSignOffset] == '-') {
 		return parseDMTFTimestamp(s)
 	}
 	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
@@ -78,12 +81,12 @@ func parseDMTFTimestamp(s string) (time.Time, error) {
 	loc := time.UTC
 	if offsetMin != 0 {
 		offsetSec := offsetMin * secondsPerMinute
-		if s[21] == '-' {
+		if s[dmtfSignOffset] == '-' {
 			offsetSec = -offsetSec
 		}
 		loc = time.FixedZone("", offsetSec)
 	}
-	t := time.Date(year, time.Month(month), day, hour, minute, sec, micro*1000, loc)
+	t := time.Date(year, time.Month(month), day, hour, minute, sec, micro*nanosPerMicrosecond, loc)
 	if t.Year() != year || int(t.Month()) != month || t.Day() != day {
 		return time.Time{}, fmt.Errorf("invalid calendar date in DMTF datetime %q", s)
 	}

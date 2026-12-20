@@ -12,6 +12,11 @@ import (
 const (
 	FragmentHeaderLength = 21
 
+	fragObjectIDEnd  = 8
+	fragIDEnd        = 16
+	fragFlagsOffset  = 16
+	fragBlobLenStart = 17
+
 	FragmentFlagStart uint8 = 0x01
 	FragmentFlagEnd   uint8 = 0x02
 
@@ -35,10 +40,10 @@ func (f Fragment) MarshalBinary() ([]byte, error) {
 		return nil, fmt.Errorf("fragment blob length %d exceeds uint32", len(f.Blob))
 	}
 	out := make([]byte, FragmentHeaderLength+len(f.Blob))
-	binary.BigEndian.PutUint64(out[0:8], f.ObjectID)
-	binary.BigEndian.PutUint64(out[8:16], f.FragmentID)
-	out[16] = f.Flags
-	binary.BigEndian.PutUint32(out[17:21], uint32(len(f.Blob))) //nolint:gosec // Bounded by math.MaxUint32 check above.
+	binary.BigEndian.PutUint64(out[0:fragObjectIDEnd], f.ObjectID)
+	binary.BigEndian.PutUint64(out[fragObjectIDEnd:fragIDEnd], f.FragmentID)
+	out[fragFlagsOffset] = f.Flags
+	binary.BigEndian.PutUint32(out[fragBlobLenStart:FragmentHeaderLength], uint32(len(f.Blob))) //nolint:gosec // Bounded by math.MaxUint32 check above.
 	copy(out[FragmentHeaderLength:], f.Blob)
 	return out, nil
 }
@@ -120,7 +125,8 @@ func (f *Fragmenter) Fragment(payload []byte) ([][]byte, error) {
 type pendingObject struct {
 	nextFragmentID uint64
 	fragmentCount  int
-	buf            []byte
+	totalBytes     int
+	chunks         [][]byte
 }
 
 // Defragmenter reassembles inbound MS-PSRP §2.2.4 fragment streams into complete
@@ -181,13 +187,13 @@ func decodeFragmentAt(data []byte, offset int) (Fragment, int, error) {
 		return Fragment{}, 0, fmt.Errorf("truncated PSRP fragment header: have %d bytes, need %d", len(data)-offset, FragmentHeaderLength)
 	}
 	hdr := data[offset : offset+FragmentHeaderLength]
-	objectID := binary.BigEndian.Uint64(hdr[0:8])
-	fragmentID := binary.BigEndian.Uint64(hdr[8:16])
-	flags := hdr[16]
+	objectID := binary.BigEndian.Uint64(hdr[0:fragObjectIDEnd])
+	fragmentID := binary.BigEndian.Uint64(hdr[fragObjectIDEnd:fragIDEnd])
+	flags := hdr[fragFlagsOffset]
 	if flags&^(FragmentFlagStart|FragmentFlagEnd) != 0 {
 		return Fragment{}, 0, fmt.Errorf("invalid PSRP fragment flags 0x%02x", flags)
 	}
-	blobLen := binary.BigEndian.Uint32(hdr[17:21])
+	blobLen := binary.BigEndian.Uint32(hdr[fragBlobLenStart:FragmentHeaderLength])
 	remaining := len(data) - offset - FragmentHeaderLength
 	if uint64(blobLen) > uint64(remaining) { //nolint:gosec // remaining is non-negative because len(data)-offset >= FragmentHeaderLength.
 		return Fragment{}, 0, fmt.Errorf("truncated PSRP fragment blob: declared %d bytes, have %d", blobLen, remaining)
@@ -240,12 +246,13 @@ func (d *Defragmenter) startPendingLocked(frag Fragment) error {
 	if len(frag.Blob) > d.maxMessageBytes {
 		return fmt.Errorf("PSRP message size %d exceeds limit %d", len(frag.Blob), d.maxMessageBytes)
 	}
-	buf := make([]byte, len(frag.Blob))
-	copy(buf, frag.Blob)
+	chunk := make([]byte, len(frag.Blob))
+	copy(chunk, frag.Blob)
 	d.pending[frag.ObjectID] = &pendingObject{
 		nextFragmentID: 1,
 		fragmentCount:  1,
-		buf:            buf,
+		totalBytes:     len(chunk),
+		chunks:         [][]byte{chunk},
 	}
 	return nil
 }
@@ -263,17 +270,27 @@ func (d *Defragmenter) continuePendingLocked(frag Fragment, isEnd bool) ([]byte,
 		delete(d.pending, frag.ObjectID)
 		return nil, false, fmt.Errorf("PSRP object %d exceeds max fragment count %d", frag.ObjectID, d.maxFragments)
 	}
-	if len(entry.buf)+len(frag.Blob) > d.maxMessageBytes {
-		total := len(entry.buf) + len(frag.Blob)
+	total := entry.totalBytes + len(frag.Blob)
+	if total > d.maxMessageBytes {
 		count := entry.fragmentCount
 		delete(d.pending, frag.ObjectID)
 		return nil, false, fmt.Errorf("PSRP object %d (%d bytes across %d fragments) exceeds max message size %d", frag.ObjectID, total, count, d.maxMessageBytes)
 	}
-	entry.buf = append(entry.buf, frag.Blob...)
+	entry.totalBytes = total
 	entry.nextFragmentID++
 	if isEnd {
 		delete(d.pending, frag.ObjectID)
-		return entry.buf, true, nil
+		// Single exact-size allocation avoids intermediate slice growth on multi-MiB objects.
+		out := make([]byte, total)
+		pos := 0
+		for _, c := range entry.chunks {
+			pos += copy(out[pos:], c)
+		}
+		copy(out[pos:], frag.Blob)
+		return out, true, nil
 	}
+	chunk := make([]byte, len(frag.Blob))
+	copy(chunk, frag.Blob)
+	entry.chunks = append(entry.chunks, chunk)
 	return nil, false, nil
 }

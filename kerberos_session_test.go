@@ -287,21 +287,74 @@ func TestKerberosSessionLimitsBootstrapAndResponseBodies(t *testing.T) {
 	}
 }
 
-func TestKerberosSessionRetriesBootstrapOnConnectionReplacement(t *testing.T) {
-	first := &fixtureConnection{id: "first"}
-	second := &fixtureConnection{id: "second"}
-	completed := fixtureSPNEGOResponseHeader(t, spnego.NegStateAcceptCompleted, []byte("ap-rep"))
-	transport := &scriptedKerberosTransport{steps: []kerberosHTTPFixture{
-		{status: http.StatusUnauthorized, connection: first, wwwAuth: "Negotiate"},
-		{status: http.StatusUnauthorized, connection: second, wwwAuth: "Negotiate"},
-		{status: http.StatusUnauthorized, connection: second, wwwAuth: "Negotiate"},
-		{status: http.StatusOK, connection: second, wwwAuth: completed},
-	}}
+func TestKerberosSessionUnauthenticated401ConnectionClose(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		requests++
+		if requests == 1 {
+			if request.Header.Get(spnego.HTTPHeaderAuthRequest) != "" {
+				t.Errorf("request 1 unexpectedly carried Authorization header")
+			}
+			// Microsoft-HTTPAPI/2.0 closes the connection on unauthenticated 401.
+			writer.Header().Set("Connection", "close")
+			writer.Header().Set(spnego.HTTPHeaderAuthResponse, "Negotiate")
+			writer.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if request.Header.Get(spnego.HTTPHeaderAuthRequest) == "" {
+			t.Errorf("request %d missing Authorization header", requests)
+		}
+		writer.Header().Set(spnego.HTTPHeaderAuthResponse, fixtureSPNEGOResponseHeader(t, spnego.NegStateAcceptCompleted, []byte("ap-rep")))
+		writer.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
 	factoryCalls := 0
-	session := newFixtureKerberosSession(transport, func() gssapi.ContextMechanism {
+	session := &kerberosSession{
+		state: kerberosSessionCredentialsReady, endpoint: server.URL + "/wsman", spn: "HTTP/host.example.test",
+		httpClient: server.Client(),
+	}
+	setFixtureSessionBootstrap(session, func() gssapi.ContextMechanism {
 		factoryCalls++
 		return &fixtureContextMechanism{context: fixtureSecurityContext(t)}
 	})
+	if err := session.establishForTest(); err != nil {
+		t.Fatal(err)
+	}
+	if factoryCalls != 1 || requests != 2 || session.httpSession.Conn() == nil {
+		t.Fatalf("bootstrap state = factories %d, requests %d, connection %v", factoryCalls, requests, session.httpSession.Conn())
+	}
+}
+
+func TestKerberosSessionRetriesBootstrapOnConnectionReplacement(t *testing.T) {
+	first := &fixtureConnection{id: "first"}
+	second := &fixtureConnection{id: "second"}
+	incomplete := fixtureSPNEGOResponseHeader(t, spnego.NegStateAcceptIncomplete, []byte("challenge"))
+	completed := fixtureSPNEGOResponseHeader(t, spnego.NegStateAcceptCompleted, []byte("ap-rep"))
+	transport := &scriptedKerberosTransport{steps: []kerberosHTTPFixture{
+		{status: http.StatusUnauthorized, connection: first, wwwAuth: "Negotiate"},
+		{status: http.StatusUnauthorized, connection: first, wwwAuth: incomplete},
+		{status: http.StatusUnauthorized, connection: second, wwwAuth: "Negotiate"},
+		{status: http.StatusUnauthorized, connection: second, wwwAuth: "Negotiate"},
+		{status: http.StatusUnauthorized, connection: second, wwwAuth: incomplete},
+		{status: http.StatusOK, connection: second, wwwAuth: completed},
+	}}
+	factoryCalls := 0
+	session := newFixtureKerberosSession(transport, nil)
+	session.bootstrap = func(ctx context.Context) (*spnego.HTTPSession, *http.Response, error) {
+		return spnego.BootstrapHTTPSession(
+			ctx,
+			session.httpClient,
+			session.newBootstrapRequest,
+			session.spn,
+			func() gssapi.ContextMechanism {
+				factoryCalls++
+				return &fixtureContextMechanism{rounds: 2, context: fixtureSecurityContext(t)}
+			},
+			spnego.WithMaxBootstrapExchanges(6),
+			spnego.WithMaxBootstrapBodyBytes(kerberosMaxBootstrapBody),
+			spnego.WithRequireMutualAuth(true),
+		)
+	}
 	if err := session.establishForTest(); err != nil {
 		t.Fatal(err)
 	}

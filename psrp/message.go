@@ -64,6 +64,13 @@ type Message struct {
 	Data           []byte
 }
 
+const (
+	msgDestEnd       = 4
+	msgTypeEnd       = 8
+	msgPoolIDEnd     = 24
+	msgPipelineIDEnd = 40
+)
+
 // MarshalBinary serializes m into the 40-byte MS-PSRP wire header followed by Data.
 func (m Message) MarshalBinary() ([]byte, error) {
 	if m.Destination != DestinationClient && m.Destination != DestinationServer {
@@ -73,12 +80,12 @@ func (m Message) MarshalBinary() ([]byte, error) {
 		return nil, errors.New("PSRP message type is required")
 	}
 	out := make([]byte, MessageHeaderLength+len(m.Data))
-	binary.LittleEndian.PutUint32(out[0:4], uint32(m.Destination))
-	binary.LittleEndian.PutUint32(out[4:8], uint32(m.Type))
+	binary.LittleEndian.PutUint32(out[0:msgDestEnd], uint32(m.Destination))
+	binary.LittleEndian.PutUint32(out[msgDestEnd:msgTypeEnd], uint32(m.Type))
 	rpBytes := m.RunspacePoolID.MarshalDotNet()
 	plBytes := m.PipelineID.MarshalDotNet()
-	copy(out[8:24], rpBytes[:])
-	copy(out[24:40], plBytes[:])
+	copy(out[msgTypeEnd:msgPoolIDEnd], rpBytes[:])
+	copy(out[msgPoolIDEnd:msgPipelineIDEnd], plBytes[:])
 	copy(out[MessageHeaderLength:], m.Data)
 	return out, nil
 }
@@ -89,19 +96,19 @@ func DecodeMessage(raw []byte) (*Message, error) {
 	if len(raw) < MessageHeaderLength {
 		return nil, fmt.Errorf("truncated PSRP message: have %d bytes, need at least %d", len(raw), MessageHeaderLength)
 	}
-	dest := Destination(binary.LittleEndian.Uint32(raw[0:4]))
+	dest := Destination(binary.LittleEndian.Uint32(raw[0:msgDestEnd]))
 	if dest != DestinationClient && dest != DestinationServer {
 		return nil, fmt.Errorf("invalid PSRP destination %d", dest)
 	}
-	msgType := MessageType(binary.LittleEndian.Uint32(raw[4:8]))
+	msgType := MessageType(binary.LittleEndian.Uint32(raw[msgDestEnd:msgTypeEnd]))
 	if msgType == 0 {
 		return nil, errors.New("PSRP message type is zero")
 	}
-	rpID, err := UnmarshalDotNetGUID(raw[8:24])
+	rpID, err := UnmarshalDotNetGUID(raw[msgTypeEnd:msgPoolIDEnd])
 	if err != nil {
 		return nil, fmt.Errorf("decode RunspacePoolID: %w", err)
 	}
-	plID, err := UnmarshalDotNetGUID(raw[24:40])
+	plID, err := UnmarshalDotNetGUID(raw[msgPoolIDEnd:msgPipelineIDEnd])
 	if err != nil {
 		return nil, fmt.Errorf("decode PipelineID: %w", err)
 	}

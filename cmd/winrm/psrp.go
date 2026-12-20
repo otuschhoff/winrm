@@ -19,9 +19,17 @@ import (
 )
 
 const (
-	shellPSRP          = "psrp"
-	tabCompleteTimeout = 3 * time.Second
+	shellPSRP           = "psrp"
+	tabCompleteTimeout  = 3 * time.Second
+	pipedScannerInitBuf = 64 << 10
+	maxPipedLineBytes   = 4 << 20
 )
+
+func newPipedScanner(r io.Reader) *bufio.Scanner {
+	s := bufio.NewScanner(r)
+	s.Buffer(make([]byte, 0, pipedScannerInitBuf), maxPipedLineBytes)
+	return s
+}
 
 func newCLIHostUI(stdin io.Reader, stdout, stderr io.Writer) *psrp.StreamHostUI {
 	ui := psrp.NewStreamHostUI(stdin, stdout, stderr)
@@ -276,7 +284,7 @@ func sendPipedStdinToPipeline(ctx context.Context, pl *psrp.Pipeline, stdin io.R
 	}
 	ch := make(chan scanItem, 1)
 	go func() {
-		scanner := bufio.NewScanner(stdin)
+		scanner := newPipedScanner(stdin)
 		for scanner.Scan() {
 			select {
 			case ch <- scanItem{line: scanner.Text()}:
@@ -383,26 +391,6 @@ func printCompletionMatches(out io.Writer, matches []psrp.CompletionMatch) {
 		names = append(names, label)
 	}
 	_, _ = fmt.Fprintf(out, "\n%s\n", strings.Join(names, "  "))
-}
-
-func psrpInteractiveReader(o options, stdin io.Reader, isTTY bool, stderr io.Writer, cancel context.CancelFunc) io.Reader {
-	if !isTTY {
-		return stdin
-	}
-	if esc, enabled, _ := parseEscapeChar(o.escapeChar); enabled {
-		return newEscapeFilter(stdin, esc, stderr, cancel)
-	}
-	return stdin
-}
-
-func readNextPSRPLine(scanner *bufio.Scanner, stdout io.Writer, prompt string, isTTY bool) (string, bool) {
-	if isTTY {
-		_, _ = io.WriteString(stdout, prompt)
-	}
-	if !scanner.Scan() {
-		return "", false
-	}
-	return strings.TrimSpace(scanner.Text()), true
 }
 
 func formatPSRPValue(val any) string {
