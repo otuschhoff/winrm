@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.14] - 2026-12-21
+
+### Changed
+
+- **Linter, formatting & error-wrapping polish:**
+  - Fixed `gci`/`gofumpt` formatting in `cimxml/datetime.go` and `psrp/clixml_decode.go`.
+  - Wrapped external package errors in `internal/cliauth` (`cliauth.go`, `kerberos.go`) and `internal/livetest/live.go` (`wrapcheck`).
+  - Added/realigned doc comments (`internal/livetest/live.go`, `cim/client.go`, `eventing/bookmark.go`, `http.go`), removed unused `stdoutW` in `cmd/winrm/control_exec.go`, flattened nesting in `prepareControlSocketPath` (`cmd/winrm/control.go`), and checked deferred pipe closes in `cmd/winrm` tests.
+
 ## [0.5.13] - 2026-12-20
 
 ### Changed
@@ -352,6 +361,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Initial publication of `github.com/otuschhoff/winrm` with pure-Go Kerberos/SPNEGO transport and diagnostics.
 
+[0.5.14]: https://github.com/otuschhoff/winrm/compare/v0.5.13...v0.5.14
 [0.5.13]: https://github.com/otuschhoff/winrm/compare/v0.5.12...v0.5.13
 [0.5.12]: https://github.com/otuschhoff/winrm/compare/v0.5.11...v0.5.12
 [0.5.11]: https://github.com/otuschhoff/winrm/compare/v0.5.10...v0.5.11

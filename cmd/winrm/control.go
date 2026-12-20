@@ -181,19 +181,20 @@ func prepareControlSocketPath(ctx context.Context, socketPath string) error {
 		}
 	}
 	info, err := os.Lstat(socketPath)
-	if err == nil {
-		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("control socket path %q must not be a symlink", socketPath)
-		}
-		if info.Mode()&os.ModeSocket == 0 {
-			return fmt.Errorf("control socket path %q exists and is not a Unix socket", socketPath)
-		}
-		if controlSocketAvailable(ctx, socketPath) {
-			return fmt.Errorf("control socket %q is already active", socketPath)
-		}
-		if rmErr := os.Remove(socketPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
-			return fmt.Errorf("remove stale control socket %q: %w", socketPath, rmErr)
-		}
+	if err != nil {
+		return nil
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("control socket path %q must not be a symlink", socketPath)
+	}
+	if info.Mode()&os.ModeSocket == 0 {
+		return fmt.Errorf("control socket path %q exists and is not a Unix socket", socketPath)
+	}
+	if controlSocketAvailable(ctx, socketPath) {
+		return fmt.Errorf("control socket %q is already active", socketPath)
+	}
+	if rmErr := os.Remove(socketPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+		return fmt.Errorf("remove stale control socket %q: %w", socketPath, rmErr)
 	}
 	return nil
 }

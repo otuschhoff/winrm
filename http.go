@@ -216,6 +216,7 @@ func closeIdleTransport(transport http.RoundTripper) {
 	}
 }
 
+// Transport initializes the underlying HTTP client and transport for endpoint.
 func (c *ClientRequest) Transport(endpoint *Endpoint) error {
 	transport, err := buildHTTPTransport(endpoint, c.dial, c.proxyfunc, nil)
 	if err != nil {

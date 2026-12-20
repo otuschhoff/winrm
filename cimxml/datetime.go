@@ -10,8 +10,8 @@ import (
 )
 
 const (
-	dmtfTimestampLen = 25
-	hoursPerDay      = 24
+	dmtfTimestampLen    = 25
+	hoursPerDay         = 24
 	secondsPerMinute    = 60
 	dmtfDotOffset       = 14
 	dmtfSignOffset      = 21

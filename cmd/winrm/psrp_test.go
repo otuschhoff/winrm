@@ -479,7 +479,7 @@ func TestPSRPPipedStdinHonorsContextCancel(t *testing.T) {
 	client := newFakeCLIClient(t, srv)
 
 	pr, pw := io.Pipe()
-	defer pw.Close()
+	defer func() { _ = pw.Close() }()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	time.AfterFunc(80*time.Millisecond, cancel)

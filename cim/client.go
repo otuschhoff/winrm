@@ -16,9 +16,9 @@ import (
 	"github.com/otuschhoff/winrm/wsman"
 )
 
-// Well-known Windows WMI / CIM namespaces.
 var errNilCIMClient = errors.New("CIM client is not initialized")
 
+// Well-known Windows WMI / CIM namespaces.
 const (
 	DefaultNamespace  = cimxml.DefaultNamespace
 	StandardNamespace = "root/standardcimv2"

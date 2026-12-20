@@ -19,12 +19,20 @@ type KerberosDiscoveryResult = winrm.KerberosCCacheResult
 
 // ResolveCCachePath delegates to winrm.ResolveKerberosCCachePath.
 func ResolveCCachePath(override string) (credentials.DefaultCCacheResolution, error) {
-	return winrm.ResolveKerberosCCachePath(override)
+	res, err := winrm.ResolveKerberosCCachePath(override)
+	if err != nil {
+		return res, fmt.Errorf("resolve Kerberos ccache path: %w", err)
+	}
+	return res, nil
 }
 
 // DiscoverKerberosCCache delegates to winrm.DiscoverKerberosCCache.
 func DiscoverKerberosCCache(ctx context.Context, opts KerberosDiscoveryOptions) (KerberosDiscoveryResult, error) {
-	return winrm.DiscoverKerberosCCache(ctx, opts)
+	res, err := winrm.DiscoverKerberosCCache(ctx, opts)
+	if err != nil {
+		return res, fmt.Errorf("discover Kerberos ccache: %w", err)
+	}
+	return res, nil
 }
 
 // PromptKerberosPassword prompts for a Kerberos password on the controlling

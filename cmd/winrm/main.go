@@ -46,7 +46,7 @@ const (
 )
 
 // version is overridable at build time via -ldflags "-X main.version=...".
-var version = "0.5.13"
+var version = "0.5.14"
 
 func runSession(ctx context.Context, args []string, stdin io.ReadCloser, stdout, stderr io.Writer,
 	lookupAddr func(context.Context, string) ([]string, error), interrupts *interruptHandler,

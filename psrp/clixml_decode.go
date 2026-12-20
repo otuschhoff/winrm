@@ -31,9 +31,7 @@ func DecodeCLIXML(raw []byte) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	var (
-		val any
-	)
+	var val any
 	if start.Name.Local == "Objs" {
 		val, err = dec.decodeObjsWrapper()
 	} else {

@@ -36,9 +36,9 @@ type xmlBookmarkEntry struct {
 	IsCurrent string `xml:"IsCurrent,attr"`
 }
 
-// ParseBookmark parses an MS-EVEN6 bookmark XML string (either a bare
 const maxBookmarkXMLBytes = 1 << 20
 
+// ParseBookmark parses an MS-EVEN6 bookmark XML string (either a bare
 // <BookmarkList>...</BookmarkList> or wrapped inside <w:Bookmark>...</w:Bookmark>)
 // into a BookmarkList.
 func ParseBookmark(raw string) (*BookmarkList, error) {

@@ -81,8 +81,8 @@ func TestCanceledSessionSuppressesClosedPipeOutputErrors(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	outR, outW := io.Pipe()
 	errR, errW := io.Pipe()
-	defer outW.Close()
-	defer errW.Close()
+	defer func() { _ = outW.Close() }()
+	defer func() { _ = errW.Close() }()
 
 	_, err := stream(ctx, eofFailureWriter{io.Discard, make(chan struct{}), nil},
 		outR, errR,

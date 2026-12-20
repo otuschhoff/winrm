@@ -76,7 +76,7 @@ func ReadPassword(path string) (string, error) {
 func BuildKerberosDecorator(opts KerberosOptions) (func() winrm.Transporter, error) {
 	username, realm, err := winrm.ResolveKerberosPrincipal(opts.User, opts.Realm, opts.KrbConfig)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("resolve Kerberos principal: %w", err)
 	}
 	return func() winrm.Transporter {
 		return &winrm.ClientKerberos{

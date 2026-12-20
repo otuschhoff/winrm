@@ -123,7 +123,7 @@ func (s *controlMasterServer) handleEventsExec(msg controlMsg, dec *json.Decoder
 }
 
 func (s *controlMasterServer) handleSCPExec(msg controlMsg, dec *json.Decoder, send func(controlReply) error) {
-	s.runControlExec(dec, send, func(execCtx context.Context, _ *io.PipeReader, stdoutW, stderrW io.Writer, _ *interruptHandler) (int, error) {
+	s.runControlExec(dec, send, func(execCtx context.Context, _ *io.PipeReader, _, stderrW io.Writer, _ *interruptHandler) (int, error) {
 		entry, err := s.getOrOpenPSRPPool(execCtx, msg.Configuration)
 		if err != nil {
 			return exitCodeGeneral, err

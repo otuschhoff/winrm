@@ -1,3 +1,4 @@
+// Package livetest provides opt-in live Windows WinRM integration test helpers.
 package livetest
 
 import (
@@ -114,7 +115,7 @@ func buildLiveTransportDecorator(host, user, password string, https bool) (func(
 		if krbConfig == "" {
 			krbConfig = "/etc/krb5.conf"
 		}
-		return cliauth.BuildKerberosDecorator(cliauth.KerberosOptions{
+		dec, err := cliauth.BuildKerberosDecorator(cliauth.KerberosOptions{
 			User:      user,
 			Password:  password,
 			Realm:     strings.TrimSpace(os.Getenv("WINRM_KRB_REALM")),
@@ -123,6 +124,10 @@ func buildLiveTransportDecorator(host, user, password string, https bool) (func(
 			Keytab:    strings.TrimSpace(os.Getenv("WINRM_KRB_KEYTAB")),
 			SPNHost:   host,
 		})
+		if err != nil {
+			return nil, fmt.Errorf("build live Kerberos decorator: %w", err)
+		}
+		return dec, nil
 	case "basic":
 		if !https {
 			return nil, errors.New("WINRM_AUTH=basic requires WINRM_HTTPS=1")
