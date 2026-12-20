@@ -1,4 +1,4 @@
-package cliauth
+package livetest
 
 import (
 	"errors"
@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/otuschhoff/winrm"
+	"github.com/otuschhoff/winrm/internal/cliauth"
 )
 
 const (
@@ -58,11 +59,11 @@ func newLiveTargetFromEnv() (*LiveTarget, error) {
 	if err != nil {
 		return nil, err
 	}
-	password, err := ReadPassword(os.Getenv("WINRM_PASSWORD_FILE"))
+	password, err := cliauth.ReadPassword(os.Getenv("WINRM_PASSWORD_FILE"))
 	if err != nil {
 		return nil, fmt.Errorf("read live test password: %w", err)
 	}
-	tlsFiles, err := LoadTLSFiles(os.Getenv("WINRM_CA_FILE"), os.Getenv("WINRM_CERT_FILE"), os.Getenv("WINRM_KEY_FILE"))
+	tlsFiles, err := cliauth.LoadTLSFiles(os.Getenv("WINRM_CA_FILE"), os.Getenv("WINRM_CERT_FILE"), os.Getenv("WINRM_KEY_FILE"))
 	if err != nil {
 		return nil, fmt.Errorf("load live test TLS files: %w", err)
 	}
@@ -112,7 +113,7 @@ func buildLiveTransportDecorator(host, user, password string, https bool) (func(
 		if krbConfig == "" {
 			krbConfig = "/etc/krb5.conf"
 		}
-		return BuildKerberosDecorator(KerberosOptions{
+		return cliauth.BuildKerberosDecorator(cliauth.KerberosOptions{
 			User:      user,
 			Password:  password,
 			Realm:     strings.TrimSpace(os.Getenv("WINRM_KRB_REALM")),

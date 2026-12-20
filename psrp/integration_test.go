@@ -6,12 +6,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/otuschhoff/winrm/internal/cliauth"
+	"github.com/otuschhoff/winrm/internal/livetest"
 	"github.com/otuschhoff/winrm/wsman"
 )
 
 func TestPSRPRunspaceAndLatencyLive(t *testing.T) {
-	target := cliauth.RequireLiveClient(t)
+	target := livetest.RequireLiveClient(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
@@ -54,5 +54,5 @@ func TestPSRPRunspaceAndLatencyLive(t *testing.T) {
 	if target.ShortName != "" && !strings.EqualFold(strings.TrimSpace(gotHost), target.ShortName) {
 		t.Fatalf("remote COMPUTERNAME = %q, want %q", gotHost, target.ShortName)
 	}
-	t.Logf("PSRP reused RunspacePool second-command latency on %s: %s (COMPUTERNAME=%q)", target.Host, cliauth.FormatLatency(elapsed), gotHost)
+	t.Logf("PSRP reused RunspacePool second-command latency on %s: %s (COMPUTERNAME=%q)", target.Host, livetest.FormatLatency(elapsed), gotHost)
 }

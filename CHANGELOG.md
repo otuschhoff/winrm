@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.10] - 2026-12-20
+
+### Changed
+
+- **Project layout, file sizing & separation of concerns:**
+  - Moved live integration test helpers from `internal/cliauth/live.go` to `internal/livetest` so the production `winrm` CLI binary no longer transitively imports `"testing"` (`internal/livetest/live.go`, `psrp/integration_test.go`, `wsman/integration_test.go`, `cim/integration_test.go`, `eventing/integration_test.go`).
+  - Split oversized production files into focused modules: `cmd/winrm/main.go` → `main.go`, `options.go`, `client.go`; `cmd/winrm/control.go` → `control.go`, `control_exec.go`, `control_client.go`; `eventing/client.go` → `client.go`, `protocol.go`; `psrp/copy.go` → `copy.go`, `copy_upload.go`, `copy_download.go`.
+  - Renamed legacy phase-numbered test files (`http_phase_b_test.go` → `http_transport_test.go`, `kerberos_phase4_test.go` → `kerberos_concurrency_test.go`) and added `.venv/`, `go.work`, and `go.work.sum` to `.gitignore`.
+
 ## [0.5.9] - 2026-12-18
 
 ### Fixed
@@ -313,6 +322,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Initial publication of `github.com/otuschhoff/winrm` with pure-Go Kerberos/SPNEGO transport and diagnostics.
 
+[0.5.10]: https://github.com/otuschhoff/winrm/compare/v0.5.9...v0.5.10
 [0.5.9]: https://github.com/otuschhoff/winrm/compare/v0.5.8...v0.5.9
 [0.5.8]: https://github.com/otuschhoff/winrm/compare/v0.5.7...v0.5.8
 [0.5.7]: https://github.com/otuschhoff/winrm/compare/v0.5.6...v0.5.7

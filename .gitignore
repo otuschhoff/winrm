@@ -27,6 +27,9 @@ _testmain.go
 *.coverprofile
 *.cov
 __pycache__/
+.venv/
+go.work
+go.work.sum
 user
 krb5.keytab
 pw

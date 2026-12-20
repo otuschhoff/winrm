@@ -5,11 +5,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/otuschhoff/winrm/internal/cliauth"
+	"github.com/otuschhoff/winrm/internal/livetest"
 )
 
 func TestWSManIdentifyLive(t *testing.T) {
-	target := cliauth.RequireLiveClient(t)
+	target := livetest.RequireLiveClient(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
