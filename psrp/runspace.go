@@ -30,6 +30,11 @@ const (
 
 const cleanupTimeout = 5 * time.Second
 
+var (
+	errNilRunspacePool    = errors.New("runspace pool is nil")
+	errRemotePathRequired = errors.New("remote path is required")
+)
+
 // PoolOptions configures a PSRP RunspacePool session.
 type PoolOptions struct {
 	ConfigurationName string // e.g. "Microsoft.PowerShell", "Microsoft.Exchange", or a JEA endpoint
@@ -193,7 +198,7 @@ func (p *RunspacePool) NewPipeline(cmds ...Command) *Pipeline {
 // RunScript executes a single PowerShell script block in this RunspacePool.
 func (p *RunspacePool) RunScript(ctx context.Context, script string) (*PipelineResult, error) {
 	if p == nil {
-		return nil, errors.New("runspace pool is nil")
+		return nil, errNilRunspacePool
 	}
 	pl := p.NewPipeline(Command{Name: script, IsScript: true})
 	return pl.Invoke(ctx)

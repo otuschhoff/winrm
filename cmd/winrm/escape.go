@@ -25,6 +25,11 @@ func parseEscapeChar(spec string) (byte, bool, error) {
 	return 0, false, fmt.Errorf("invalid escape character %q (use a single character, ^X, or none)", spec)
 }
 
+const (
+	escapeReadBufSize   = 256
+	escapePendingMaxCap = 4096
+)
+
 type escapeFilterReader struct {
 	src          io.Reader
 	esc          byte
@@ -33,10 +38,8 @@ type escapeFilterReader struct {
 	atLineStart  bool
 	sawEscape    bool
 	pending      []byte
-	raw          [256]byte
+	raw          [escapeReadBufSize]byte
 }
-
-const escapePendingMaxCap = 4096
 
 func newEscapeFilter(src io.Reader, esc byte, stderr io.Writer, onDisconnect func()) io.Reader {
 	return &escapeFilterReader{
@@ -45,7 +48,7 @@ func newEscapeFilter(src io.Reader, esc byte, stderr io.Writer, onDisconnect fun
 		stderr:       stderr,
 		onDisconnect: onDisconnect,
 		atLineStart:  true,
-		pending:      make([]byte, 0, 256),
+		pending:      make([]byte, 0, escapeReadBufSize),
 	}
 }
 

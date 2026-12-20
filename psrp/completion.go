@@ -3,7 +3,6 @@ package psrp
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"unicode/utf16"
@@ -46,7 +45,7 @@ $matches = @(foreach ($m in $res.CompletionMatches) {
 // live tab completion of cmdlets, parameters, paths, and variables.
 func (p *RunspacePool) Complete(ctx context.Context, inputScript string, cursorColumn int) (*CompletionResult, error) {
 	if p == nil {
-		return nil, errors.New("runspace pool is nil")
+		return nil, errNilRunspacePool
 	}
 	if cursorColumn < 0 {
 		cursorColumn = 0

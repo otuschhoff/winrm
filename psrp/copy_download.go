@@ -23,13 +23,13 @@ func (p *RunspacePool) CopyFromRemote(
 	opts CopyOptions,
 ) (*CopyResult, error) {
 	if p == nil {
-		return nil, errors.New("runspace pool is nil")
+		return nil, errNilRunspacePool
 	}
 	if dst == nil {
 		return nil, errors.New("destination writer is nil")
 	}
 	if strings.TrimSpace(remotePath) == "" {
-		return nil, errors.New("remote path is required")
+		return nil, errRemotePathRequired
 	}
 
 	state := &downloadState{

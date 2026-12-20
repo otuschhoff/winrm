@@ -130,7 +130,7 @@ func startControlMaster(ctx context.Context, client *winrm.Client, o options, so
 	if socketPath == "" {
 		return nil, errors.New("ControlPath (-S) is required for ControlMaster mode")
 	}
-	if err := prepareControlSocketPath(socketPath); err != nil {
+	if err := prepareControlSocketPath(ctx, socketPath); err != nil {
 		return nil, err
 	}
 	var lc net.ListenConfig
@@ -174,7 +174,7 @@ func startControlMaster(ctx context.Context, client *winrm.Client, o options, so
 	return srv, nil
 }
 
-func prepareControlSocketPath(socketPath string) error {
+func prepareControlSocketPath(ctx context.Context, socketPath string) error {
 	if dir := filepath.Dir(socketPath); dir != "" && dir != "." {
 		if err := os.MkdirAll(dir, controlSocketDirMode); err != nil {
 			return fmt.Errorf("create control socket directory: %w", err)
@@ -188,7 +188,7 @@ func prepareControlSocketPath(socketPath string) error {
 		if info.Mode()&os.ModeSocket == 0 {
 			return fmt.Errorf("control socket path %q exists and is not a Unix socket", socketPath)
 		}
-		if controlSocketAvailable(socketPath) {
+		if controlSocketAvailable(ctx, socketPath) {
 			return fmt.Errorf("control socket %q is already active", socketPath)
 		}
 		if rmErr := os.Remove(socketPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {

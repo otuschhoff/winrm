@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf16"
+
+	"github.com/otuschhoff/winrm/soap"
 )
 
 func TestPowershell(t *testing.T) {
@@ -62,12 +64,12 @@ func TestGenUUID(t *testing.T) {
 	uuidPattern := regexp.MustCompile(`^uuid:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 	seen := make(map[string]struct{}, 128)
 	for range 128 {
-		id := genUUID()
+		id := soap.NewUUID()
 		if !uuidPattern.MatchString(id) {
-			t.Fatalf("genUUID() = %q, does not match RFC 4122 v4 pattern", id)
+			t.Fatalf("soap.NewUUID() = %q, does not match RFC 4122 v4 pattern", id)
 		}
 		if _, dup := seen[id]; dup {
-			t.Fatalf("genUUID() produced duplicate value %q", id)
+			t.Fatalf("soap.NewUUID() produced duplicate value %q", id)
 		}
 		seen[id] = struct{}{}
 	}

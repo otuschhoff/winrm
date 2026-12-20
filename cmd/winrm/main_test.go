@@ -315,7 +315,7 @@ func TestPrepareControlSocketPathRejectsNonSocket(t *testing.T) {
 	if err := os.WriteFile(regularFile, []byte("keep"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := prepareControlSocketPath(regularFile); err == nil || !strings.Contains(err.Error(), "not a Unix socket") {
+	if err := prepareControlSocketPath(t.Context(), regularFile); err == nil || !strings.Contains(err.Error(), "not a Unix socket") {
 		t.Fatalf("expected non-socket error, got %v", err)
 	}
 	// Ensure the regular file was not deleted.

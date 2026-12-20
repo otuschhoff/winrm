@@ -2,7 +2,6 @@ package psrp
 
 import (
 	"context"
-	"errors"
 	"strings"
 )
 
@@ -13,7 +12,7 @@ const commandTypeAll int32 = 0x1FF
 // MS-PSRP §3.1.5.3.9 GET_COMMAND_METADATA message.
 func (p *RunspacePool) GetCommandMetadata(ctx context.Context, namePatterns []string) ([]CommandMetadata, error) {
 	if p == nil {
-		return nil, errors.New("runspace pool is nil")
+		return nil, errNilRunspacePool
 	}
 	if len(namePatterns) == 0 {
 		namePatterns = []string{"*"}

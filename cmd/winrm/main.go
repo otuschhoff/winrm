@@ -46,7 +46,7 @@ const (
 )
 
 // version is overridable at build time via -ldflags "-X main.version=...".
-var version = "0.5.10"
+var version = "0.5.11"
 
 func runSession(ctx context.Context, args []string, stdin io.ReadCloser, stdout, stderr io.Writer,
 	lookupAddr func(context.Context, string) ([]string, error), interrupts *interruptHandler,
@@ -119,7 +119,7 @@ func executeOptions(
 	if o.redirectNull {
 		stdin = io.NopCloser(strings.NewReader(""))
 	}
-	if socketPath != "" && o.controlMaster != controlMasterYes && controlSocketAvailable(socketPath) {
+	if socketPath != "" && o.controlMaster != controlMasterYes && controlSocketAvailable(ctx, socketPath) {
 		return runViaControlSocket(ctx, socketPath, o, stdin, stdout, stderr, interrupts)
 	}
 	return runDirectSession(ctx, o, socketPath, stdin, stdout, stderr, lookupAddr, interrupts)

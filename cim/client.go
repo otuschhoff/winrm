@@ -17,6 +17,8 @@ import (
 )
 
 // Well-known Windows WMI / CIM namespaces.
+var errNilCIMClient = errors.New("CIM client is not initialized")
+
 const (
 	DefaultNamespace  = cimxml.DefaultNamespace
 	StandardNamespace = "root/standardcimv2"
@@ -252,7 +254,7 @@ func normalizeNamespace(namespace string) (string, error) {
 
 func (c *Client) validateClassCall(class string) error {
 	if c == nil || c.ws == nil {
-		return errors.New("CIM client is not initialized")
+		return errNilCIMClient
 	}
 	if strings.TrimSpace(class) == "" {
 		return errors.New("CIM class name is required")

@@ -11,12 +11,12 @@ import (
 	"sync"
 )
 
-func controlSocketAvailable(socketPath string) bool {
+func controlSocketAvailable(ctx context.Context, socketPath string) bool {
 	if socketPath == "" {
 		return false
 	}
 	dialer := net.Dialer{Timeout: controlDialTimeout}
-	conn, err := dialer.DialContext(context.Background(), "unix", socketPath)
+	conn, err := dialer.DialContext(ctx, "unix", socketPath)
 	if err != nil {
 		return false
 	}

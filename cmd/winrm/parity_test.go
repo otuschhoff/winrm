@@ -234,7 +234,7 @@ func TestControlSocketMultiplexingEndToEnd(t *testing.T) {
 	}()
 
 	deadline := time.Now().Add(3 * time.Second)
-	for !controlSocketAvailable(sockPath) {
+	for !controlSocketAvailable(t.Context(), sockPath) {
 		if time.Now().After(deadline) {
 			t.Fatal("control master socket did not become ready")
 		}

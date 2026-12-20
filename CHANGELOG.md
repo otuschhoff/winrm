@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.11] - 2026-12-20
+
+### Changed
+
+- **Panic safety, deduplication, security & context propagation:**
+  - Consolidated duplicated RFC 4122 UUIDv4 generation into `soap.NewUUID()` and removed all explicit `panic()` calls from production code (`soap/uuid.go`, `request.go`, `wsman/client.go`, `psrp/guid.go`).
+  - Unified masked-terminal secret reading in `cmd/winrm` (`readTerminalSecret` in `cmd/winrm/password.go`, called by `cmd/winrm/psrp.go`) so PSRP `ReadSecureLine` always zeroes secret byte buffers with `clear()`.
+  - Guarded `psrpBufPool.Get()` with a safe `, ok` type assertion (`psrp/clixml.go`), bounded `readRequestBodyForDebug` to 1 MiB with `io.LimitReader`, and preallocated debug byte patterns (`debug_http.go`).
+  - Propagated caller `ctx` through `controlSocketAvailable` / `prepareControlSocketPath` (`cmd/winrm/control_client.go`, `cmd/winrm/control.go`) and preserved `context.WithoutCancel(ctx)` in `(*psrp.Pipeline).Stop` (`psrp/pipeline.go`).
+  - Extracted package-level sentinel errors (`errNilRunspacePool`, `errRemotePathRequired`, `errNilCIMClient`) and named buffer/port constants (`cmd/winrm/escape.go`, `psrp/clixml.go`, `internal/livetest/live.go`).
+
 ## [0.5.10] - 2026-12-20
 
 ### Changed
@@ -322,6 +333,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Initial publication of `github.com/otuschhoff/winrm` with pure-Go Kerberos/SPNEGO transport and diagnostics.
 
+[0.5.11]: https://github.com/otuschhoff/winrm/compare/v0.5.10...v0.5.11
 [0.5.10]: https://github.com/otuschhoff/winrm/compare/v0.5.9...v0.5.10
 [0.5.9]: https://github.com/otuschhoff/winrm/compare/v0.5.8...v0.5.9
 [0.5.8]: https://github.com/otuschhoff/winrm/compare/v0.5.7...v0.5.8

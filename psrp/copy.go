@@ -215,10 +215,10 @@ func firstJSONOutput(res *PipelineResult) (string, error) {
 // StatRemote inspects a remote file or directory path on the PSRP host.
 func (p *RunspacePool) StatRemote(ctx context.Context, remotePath string) (*RemoteFileInfo, error) {
 	if p == nil {
-		return nil, errors.New("runspace pool is nil")
+		return nil, errNilRunspacePool
 	}
 	if strings.TrimSpace(remotePath) == "" {
-		return nil, errors.New("remote path is required")
+		return nil, errRemotePathRequired
 	}
 	pl := p.NewPipeline(Command{
 		Name:       statRemoteScript,

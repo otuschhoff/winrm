@@ -17,6 +17,7 @@ const (
 	defaultLiveHTTPPort  = 5985
 	defaultLiveHTTPSPort = 5986
 	defaultLiveTimeout   = 30 * time.Second
+	maxNetworkPort       = 65535
 )
 
 // LiveTarget holds connection details resolved from environment variables for
@@ -99,7 +100,7 @@ func parseLivePortAndHTTPS() (bool, int, error) {
 		return https, port, nil
 	}
 	parsed, err := strconv.Atoi(portEnv)
-	if err != nil || parsed < 1 || parsed > 65535 {
+	if err != nil || parsed < 1 || parsed > maxNetworkPort {
 		return false, 0, fmt.Errorf("invalid WINRM_PORT %q", portEnv)
 	}
 	return https, parsed, nil

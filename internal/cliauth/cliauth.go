@@ -1,5 +1,5 @@
 // Package cliauth provides shared CLI file-loading and Kerberos/TLS helper
-// utilities used by cmd/winrm and cmd/winrm-events.
+// utilities used by cmd/winrm and internal/livetest.
 package cliauth
 
 import (

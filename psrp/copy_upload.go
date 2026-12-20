@@ -25,13 +25,13 @@ func (p *RunspacePool) CopyToRemote(
 	opts CopyOptions,
 ) (*CopyResult, error) {
 	if p == nil {
-		return nil, errors.New("runspace pool is nil")
+		return nil, errNilRunspacePool
 	}
 	if src == nil {
 		return nil, errors.New("source reader is nil")
 	}
 	if strings.TrimSpace(remotePath) == "" {
-		return nil, errors.New("remote path is required")
+		return nil, errRemotePathRequired
 	}
 
 	mtime := ""

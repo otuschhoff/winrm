@@ -56,13 +56,19 @@ func promptPassword(ctx context.Context, stdin io.ReadCloser, stderr io.Writer) 
 	if !ok || !term.IsTerminal(int(input.Fd())) {
 		return "", errPasswordPromptUnavailable
 	}
+	return readTerminalSecret(ctx, input, "Password: ", stderr)
+}
+
+func readTerminalSecret(ctx context.Context, input *os.File, prompt string, stderr io.Writer) (string, error) {
 	fd := int(input.Fd())
 	state, err := term.GetState(fd)
 	if err != nil {
 		return "", fmt.Errorf("read terminal state: %w", err)
 	}
-	if _, writeErr := fmt.Fprint(stderr, "Password: "); writeErr != nil {
-		return "", fmt.Errorf("write password prompt: %w", writeErr)
+	if prompt != "" {
+		if _, writeErr := fmt.Fprint(stderr, prompt); writeErr != nil {
+			return "", fmt.Errorf("write password prompt: %w", writeErr)
+		}
 	}
 	type result struct {
 		password []byte

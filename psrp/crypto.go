@@ -79,7 +79,7 @@ func ParseRSAPublicKeyBlob(blob []byte) (*rsa.PublicKey, error) {
 // concurrent callers coalesce onto a single in-flight handshake.
 func (p *RunspacePool) ExchangeSessionKey(ctx context.Context) error {
 	if p == nil {
-		return errors.New("runspace pool is nil")
+		return errNilRunspacePool
 	}
 	for {
 		p.mu.Lock()
@@ -274,7 +274,7 @@ func (p *RunspacePool) DecryptSecureString(s SecureString) (string, error) {
 
 func (p *RunspacePool) requireSessionKey() ([]byte, error) {
 	if p == nil {
-		return nil, errors.New("runspace pool is nil")
+		return nil, errNilRunspacePool
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()

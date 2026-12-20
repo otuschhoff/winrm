@@ -28,41 +28,12 @@ func newCLIHostUI(stdin io.Reader, stdout, stderr io.Writer) *psrp.StreamHostUI 
 	if f, ok := stdin.(*os.File); ok {
 		ui.ReadSecureLine = func(ctx context.Context) (string, error) {
 			if term.IsTerminal(int(f.Fd())) {
-				return readMaskedTerminalLine(ctx, f, stderr)
+				return readTerminalSecret(ctx, f, "", stderr)
 			}
 			return ui.ReadLine(ctx)
 		}
 	}
 	return ui
-}
-
-func readMaskedTerminalLine(ctx context.Context, input *os.File, stderr io.Writer) (string, error) {
-	fd := int(input.Fd())
-	state, err := term.GetState(fd)
-	if err != nil {
-		return "", fmt.Errorf("read terminal state: %w", err)
-	}
-	type result struct {
-		line []byte
-		err  error
-	}
-	done := make(chan result, 1)
-	go func() {
-		line, readErr := term.ReadPassword(fd)
-		done <- result{line, readErr}
-	}()
-	var line []byte
-	select {
-	case r := <-done:
-		line, err = r.line, r.err
-	case <-ctx.Done():
-		err = errors.Join(ctx.Err(), term.Restore(fd, state))
-	}
-	_, newlineErr := fmt.Fprintln(stderr)
-	if err = errors.Join(err, newlineErr); err != nil {
-		return "", err
-	}
-	return string(line), nil
 }
 
 func runClientPSRP(

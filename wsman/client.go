@@ -2,7 +2,6 @@ package wsman
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -12,13 +11,6 @@ import (
 
 	"github.com/otuschhoff/winrm"
 	"github.com/otuschhoff/winrm/soap"
-)
-
-const (
-	uuidVersion4Mask   = 0x0f
-	uuidVersion4Bits   = 0x40
-	uuidVariantMask    = 0x3f
-	uuidVariantRFC4122 = 0x80
 )
 
 // EndpointReference represents a WS-Addressing EndpointReference used in
@@ -271,7 +263,7 @@ func (c *Client) writeAddressingHeaders(msg *soap.SoapMessage, header *soap.Elem
 	}
 
 	msgID := msg.CreateElement(header, "MessageID", soap.DOM_NS_ADDRESSING)
-	msgID.SetContent(genUUID())
+	msgID.SetContent(soap.NewUUID())
 
 	locale := opts.Locale
 	if locale == "" {
@@ -409,14 +401,4 @@ func parseIdentifyBody(body []byte) (*Identity, error) {
 		ProductVendor:   strings.TrimSpace(decoded.ProductVendor),
 		ProductVersion:  strings.TrimSpace(decoded.ProductVersion),
 	}, nil
-}
-
-func genUUID() string {
-	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		panic(fmt.Sprintf("generate uuid: %v", err))
-	}
-	b[6] = (b[6] & uuidVersion4Mask) | uuidVersion4Bits
-	b[8] = (b[8] & uuidVariantMask) | uuidVariantRFC4122
-	return fmt.Sprintf("uuid:%08x-%04x-%04x-%04x-%012x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }

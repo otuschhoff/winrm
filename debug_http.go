@@ -180,22 +180,29 @@ const (
 	debugEncryptedBoundary         = "Encrypted Boundary"
 	debugEncryptedStreamHeader     = "Content-Type: application/octet-stream\r\n"
 	debugEncryptedLengthPrefixSize = 4
+	debugMaxRequestBodyBytes       = 1 << 20
+)
+
+var (
+	debugEncryptedProtocolBytes = []byte(spnego.SessionEncryptedProtocol)
+	debugOctetStreamBytes       = []byte("application/octet-stream")
+	debugEncryptedHeaderBytes   = []byte(debugEncryptedStreamHeader)
+	debugTerminalBoundaryBytes  = []byte("--" + debugEncryptedBoundary + "--\r\n")
 )
 
 func looksLikeEncryptedWinRMPayload(body []byte) bool {
-	return bytes.Contains(body, []byte(spnego.SessionEncryptedProtocol)) && bytes.Contains(body, []byte("application/octet-stream"))
+	return bytes.Contains(body, debugEncryptedProtocolBytes) && bytes.Contains(body, debugOctetStreamBytes)
 }
 
 func splitEncryptedWinRMBody(body []byte) ([]byte, []byte, bool, bool) {
-	metadata, stream, found := bytes.Cut(body, []byte(debugEncryptedStreamHeader))
+	metadata, stream, found := bytes.Cut(body, debugEncryptedHeaderBytes)
 	if !found {
 		return nil, nil, false, false
 	}
-	terminalBoundary := []byte("--" + debugEncryptedBoundary + "--\r\n")
-	if bytes.HasSuffix(stream, terminalBoundary) {
-		return metadata, stream[:len(stream)-len(terminalBoundary)], true, true
+	if bytes.HasSuffix(stream, debugTerminalBoundaryBytes) {
+		return metadata, stream[:len(stream)-len(debugTerminalBoundaryBytes)], true, true
 	}
-	if end := bytes.LastIndex(stream, terminalBoundary); end >= 0 {
+	if end := bytes.LastIndex(stream, debugTerminalBoundaryBytes); end >= 0 {
 		return metadata, stream[:end], true, true
 	}
 	return metadata, stream, false, true
@@ -222,8 +229,11 @@ func readRequestBodyForDebug(req *http.Request) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("get debug request body: %w", err)
 	}
-	data, readErr := io.ReadAll(body)
+	data, readErr := io.ReadAll(io.LimitReader(body, debugMaxRequestBodyBytes+1))
 	closeErr := body.Close()
+	if len(data) > debugMaxRequestBodyBytes {
+		data = append(data[:debugMaxRequestBodyBytes], "\n... <truncated>"...)
+	}
 	if readErr != nil {
 		return data, errors.Join(readErr, closeErr)
 	}

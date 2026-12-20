@@ -194,8 +194,11 @@ func (pl *Pipeline) Stop(ctx context.Context) error {
 
 	sigCtx := ctx
 	var cancel context.CancelFunc
-	if sigCtx == nil || sigCtx.Err() != nil {
+	if sigCtx == nil {
 		sigCtx, cancel = context.WithTimeout(context.Background(), cleanupTimeout)
+		defer cancel()
+	} else if sigCtx.Err() != nil {
+		sigCtx, cancel = context.WithTimeout(context.WithoutCancel(sigCtx), cleanupTimeout)
 		defer cancel()
 	}
 	return pool.shell.signal(sigCtx, cmdID, signalTerminate)

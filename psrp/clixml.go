@@ -24,17 +24,21 @@ const (
 	clixmlSurrogateSeqLen = 14 // length of "_xHHHH__xLLLL_"
 	asciiControlLimit     = 0x20
 	bmpMaxRune            = 0xFFFF
+	psrpBufInitCap        = 512
 	pooledBufMaxCap       = 64 << 10
 )
 
 var psrpBufPool = sync.Pool{
 	New: func() any {
-		return bytes.NewBuffer(make([]byte, 0, 512))
+		return bytes.NewBuffer(make([]byte, 0, psrpBufInitCap))
 	},
 }
 
 func getPSRPBuf() *bytes.Buffer {
-	buf := psrpBufPool.Get().(*bytes.Buffer)
+	buf, ok := psrpBufPool.Get().(*bytes.Buffer)
+	if !ok || buf == nil {
+		return bytes.NewBuffer(make([]byte, 0, psrpBufInitCap))
+	}
 	buf.Reset()
 	return buf
 }

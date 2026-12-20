@@ -82,7 +82,7 @@ func (c *Client) queryWithDialect(
 ) iter.Seq2[*cimxml.Instance, error] {
 	return func(yield func(*cimxml.Instance, error) bool) {
 		if c == nil || c.ws == nil {
-			yield(nil, errors.New("CIM client is not initialized"))
+			yield(nil, errNilCIMClient)
 			return
 		}
 		trimmed := strings.TrimSpace(query)
@@ -130,7 +130,7 @@ func (c *Client) traverseAssociation(
 ) iter.Seq2[*cimxml.Instance, error] {
 	return func(yield func(*cimxml.Instance, error) bool) {
 		if c == nil || c.ws == nil {
-			yield(nil, errors.New("CIM client is not initialized"))
+			yield(nil, errNilCIMClient)
 			return
 		}
 		var assocOpts AssociationOptions

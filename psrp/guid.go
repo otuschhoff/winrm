@@ -30,9 +30,8 @@ var ZeroGUID GUID //nolint:gochecknoglobals // Immutable zero-value sentinel GUI
 // NewGUID generates a random RFC 4122 version 4 GUID.
 func NewGUID() GUID {
 	var g GUID
-	if _, err := rand.Read(g[:]); err != nil {
-		panic(fmt.Sprintf("generate psrp guid: %v", err))
-	}
+	// Go 1.24+ crypto/rand.Read never returns an error.
+	_, _ = rand.Read(g[:])
 	g[6] = (g[6] & uuidVersion4Mask) | uuidVersion4Bits
 	g[8] = (g[8] & uuidVariantMask) | uuidVariantRFC4122
 	return g
